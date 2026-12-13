@@ -8,10 +8,11 @@ shared interfaces and the first REMI acceptance case.
 
 ## Build and test the alpha
 
-The root project builds MidiTok 4.0.0a1. REMI is the first native tokenizer.
-It supports chords, rests, intervals, tempos, time and key signatures,
-program changes, controllers, sustain pedals, bends and attribute controls.
-Use the separate 3.x project under `src/` for the other nine tokenizers and
+The root project builds MidiTok 4.0.0a1 with REMI, TSD, MIDILike and Structured.
+REMI, TSD and MIDILike support chords, rests, intervals, tempos, time and key
+signatures, program changes, controllers, sustain pedals, bends and attribute
+controls. Structured keeps a fixed pattern of fields for each note.
+Use the separate 3.x project under `src/` for the other six tokenizers and
 the reference tests. The new JSON artifacts require MidiTok 4.
 
 ### Standalone C++
@@ -54,7 +55,7 @@ uv pip install build pytest tqdm ty ../symusic
 python -m build -Ccmake.define.FETCHCONTENT_SOURCE_DIR_SYMUSIC="$PWD/../symusic"
 uv pip install dist/miditok-4.0.0a1-*.whl
 python -m pytest
-python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py -k 'REMI or preserve_commands'
+python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py tests/test_toksequence.py -k 'REMI or TSD or MIDILike or preserve_commands or time_quantization_sections or test_toksequence'
 python -m pytest tests/test_train.py tests/test_saving_loading_config.py -k 'not pertok'
 ty check --python "$VIRTUAL_ENV"
 ```
@@ -72,15 +73,16 @@ Run these commands from the root with the wheel environment active. The first
 command runs the reference interpreter. The second runs the installed wheel.
 
 ```sh
-uv run --project src --extra tests python -m tests.remi_parity build/parity
-python -m tests.remi_parity build/parity
+uv run --project src --extra tests python -m tests.tokenizer_parity build/parity
+python -m tests.tokenizer_parity build/parity
 ```
 
-The [comparison](tests/remi_parity.py) reuses the REMI parameter sets in
+The [comparison](tests/tokenizer_parity.py) reuses the parameter sets in
 `test_tokenize.py`. It snapshots 3.x score events, vocabulary order, per-stream
-IDs and decoded musical data. The wheel checks 1,585 score/configuration pairs
-and compares each fast encoding with its full sequence. These cases cover
-base REMI on identical input scores. File parsing, training and Python
+IDs and decoded musical data. The wheel checks 4,800 score/configuration pairs
+on identical in-memory scores, with 1,585 each for REMI, TSD and MIDILike
+and 45 for Structured. It checks each fast encoding against its full sequence
+and requires zero token errors. File parsing, training and Python
 extensions have separate tests. For trained inputs, keep the full sequence
 when decoding ambiguous raw IDs that could also be base IDs.
 
@@ -133,7 +135,7 @@ on the same in-memory score to isolate changes in file parsing.
   program changes. Run the existing controller and meter-change tests.
 - [ ] Check malformed streams and custom transition graphs against 3.x.
   Extend the pipeline to compound layouts as those tokenizers land.
-- [ ] Port TSD, MIDILike and Structured.
+- [x] Port TSD, MIDILike and Structured.
 - [ ] Port CPWord, Octuple and MuMIDI with pooled vocabularies.
 - [ ] Port PerTok and BEAT.
 - [ ] Port MMM with each supported base tokenizer.
@@ -142,8 +144,8 @@ on the same in-memory score to isolate changes in file parsing.
 - [ ] Port augmentation, score utilities, splitting, dataset tokenization,
   filtering and dataset helpers. Keep Hub and PyTorch integrations in
   Python and test their calls into the native core, including multiprocessing.
-- [x] Implement C++ and Python save/load round trips with versioned REMI
-  artifacts, including configs, trained models and token files.
+- [x] Implement C++ and Python save/load round trips with versioned artifacts
+  for the four flat tokenizers, including configs, trained models and token files.
 - [x] Add optional Hugging Face Tokenizers support behind a private C ABI.
   Cover BPE, Unigram and WordPiece training, retraining and inference from
   files and the Python training iterator. The 3.x tests skip unsplit WordPiece.
@@ -159,6 +161,6 @@ on the same in-memory score to isolate changes in file parsing.
   macOS and Windows, retaining Python 3.10 support. Account for all changed
   cases and skips. Exercise native consumers with each optional feature.
 - [ ] Check documentation and typed signatures across the public API.
-- [ ] Benchmark the original Python code, the new Python package and native
-  C++ on identical fixtures. Report parsing, conversion, encoding, decoding
-  and peak memory separately.
+- [x] [Benchmark REMI](benchmarks/README.md) in MidiTok 3, the Python wheel and
+  standalone C++ on identical fixtures. Report parsing, conversion, encoding,
+  decoding and peak memory separately.

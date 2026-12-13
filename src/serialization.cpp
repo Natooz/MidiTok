@@ -87,15 +87,21 @@ TokenizerConfig TokenizerConfig::from_json(const std::string& data) {
         config.chord_maps.emplace_back(name, notes.get<std::vector<int>>());
     return config;
 }
-void REMI::save(const std::filesystem::path& path) const {
-    Json options = {{"max_bar_embedding", bar_options.max_bar_embedding
-                                              ? Json(*bar_options.max_bar_embedding)
-                                              : Json(nullptr)},
-                    {"use_bar_end_tokens", bar_options.use_bar_end_tokens},
-                    {"add_trailing_bars", bar_options.add_trailing_bars}};
+void MusicTokenizer::save(const std::filesystem::path& path) const {
+    Json options = Json::object();
+    if (auto remi = dynamic_cast<const REMI*>(this)) {
+        const auto& bar_options = remi->options();
+        options = {{"max_bar_embedding", bar_options.max_bar_embedding
+                                             ? Json(*bar_options.max_bar_embedding)
+                                             : Json(nullptr)},
+                   {"use_bar_end_tokens", bar_options.use_bar_end_tokens},
+                   {"add_trailing_bars", bar_options.add_trailing_bars}};
+    }
+    if (auto midi = dynamic_cast<const MIDILike*>(this); midi && midi->options().max_duration)
+        options["max_duration"] = *midi->options().max_duration;
     write(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path,
           {{"version", version},
-           {"type", "REMI"},
+           {"type", name()},
            {"config", Json::parse(settings.to_json())},
            {"options", options},
            {"vocabulary", labels},
@@ -110,16 +116,47 @@ REMI REMI::load(const std::filesystem::path& path) {
                      : std::make_optional(options.at("max_bar_embedding").get<int>()),
                  options.at("use_bar_end_tokens").get<bool>(),
                  options.at("add_trailing_bars").get<bool>()});
-    auto labels = data.at("vocabulary").get<std::vector<std::string>>();
-    if (labels.size() < result.labels.size() ||
-        !std::equal(result.labels.begin(), result.labels.end(), labels.begin()))
-        throw std::invalid_argument("Saved vocabulary differs from config");
-    for (std::size_t i = result.labels.size(); i < labels.size(); ++i)
-        if (result.add_to_vocab(labels[i]) != i)
-            throw std::invalid_argument("Duplicate vocabulary entry");
-    if (!data.at("model").is_null())
-        result.load_model(data.at("model").dump());
+    result.restore(data.at("vocabulary"), data.at("model").dump());
     return result;
+}
+
+TSD TSD::load(const std::filesystem::path& path) {
+    auto data = read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "TSD");
+    TSD result(TokenizerConfig::from_json(data.at("config").dump()));
+    result.restore(data.at("vocabulary"), data.at("model").dump());
+    return result;
+}
+
+MIDILike MIDILike::load(const std::filesystem::path& path) {
+    auto data =
+        read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "MIDILike");
+    Options options;
+    if (data.at("options").contains("max_duration"))
+        options.max_duration = data.at("options").at("max_duration").get<std::array<int, 3>>();
+    MIDILike result(TokenizerConfig::from_json(data.at("config").dump()), options);
+    result.restore(data.at("vocabulary"), data.at("model").dump());
+    return result;
+}
+
+Structured Structured::load(const std::filesystem::path& path) {
+    auto data =
+        read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "Structured");
+    Structured result(TokenizerConfig::from_json(data.at("config").dump()));
+    result.restore(data.at("vocabulary"), data.at("model").dump());
+    return result;
+}
+
+void MusicTokenizer::restore(const std::vector<std::string>& saved_labels,
+                             const std::string& model) {
+    if (saved_labels.size() < labels.size() ||
+        !std::equal(labels.begin(), labels.end(), saved_labels.begin()))
+        throw std::invalid_argument("Saved vocabulary differs from config");
+    const auto original_size = labels.size();
+    for (std::size_t i = original_size; i < saved_labels.size(); ++i)
+        if (add_to_vocab(saved_labels[i]) != i)
+            throw std::invalid_argument("Duplicate vocabulary entry");
+    if (model != "null")
+        load_model(model);
 }
 void MusicTokenizer::save_tokens(const std::vector<TokSequence>& streams,
                                  const std::filesystem::path& path, const std::string& metadata) {

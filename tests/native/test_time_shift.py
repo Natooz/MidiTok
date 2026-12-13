@@ -1,0 +1,118 @@
+"""Exercise relative timing and MIDILike release handling in the installed wheel."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+from symusic import Note, Score, Track
+
+from miditok import TSD, Event, MIDILike, Structured, TokenizerConfig, TokSequence
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+@pytest.mark.parametrize("kind", [TSD, MIDILike, Structured])
+def test_relative_timing(
+    kind: type[TSD | MIDILike | Structured], tmp_path: Path
+) -> None:
+    """Check simultaneous attacks, a release at the next attack and saved IDs."""
+    score = Score(
+        tpq=480,
+        tracks=[
+            Track(
+                notes=[
+                    Note(0, 480, 60, 80),
+                    Note(0, 960, 64, 80),
+                    Note(480, 240, 62, 80),
+                ]
+            )
+        ],
+    )
+    tokenizer = kind(TokenizerConfig(use_programs=True, use_time_signatures=False))
+    stream = tokenizer.encode(score)
+    assert isinstance(stream, TokSequence)
+    shifts = [
+        token
+        for token in stream.tokens
+        if isinstance(token, str) and token.startswith("TimeShift_")
+    ]
+    if kind is Structured:
+        assert shifts == ["TimeShift_0.0.1", "TimeShift_0.0.1", "TimeShift_1.0.8"]
+    elif kind is MIDILike:
+        assert shifts == ["TimeShift_1.0.8", "TimeShift_0.4.8", "TimeShift_0.4.8"]
+        assert stream.tokens.index("NoteOff_60") < stream.tokens.index("NoteOn_62")
+    else:
+        assert shifts == ["TimeShift_1.0.8"]
+
+    path = tmp_path / "tokenizer.json"
+    tokenizer.save(path)
+    restored = kind(params=path)
+    assert restored == tokenizer
+    ids = restored.encode_ids(score)
+    assert not isinstance(ids, list)
+    assert ids.tolist() == stream.ids
+    decoded = restored.decode(stream)
+    assert sorted((n.time, n.duration, n.pitch) for n in decoded.tracks[0].notes) == [
+        (0, 8, 60),
+        (0, 16, 64),
+        (8, 4, 62),
+    ]
+
+    # Identical labels can share strings, but each event must remain editable.
+    velocities = [
+        event
+        for event in stream.events
+        if isinstance(event, Event) and event.type_ == "Velocity"
+    ]
+    velocities[0].value = 1
+    assert str(velocities[1].value) == "79"
+    assert stream.tokens.count("Velocity_79") == 3
+
+
+def test_empty_structured() -> None:
+    """Keep the per-track placeholder emitted by Structured on an empty score."""
+    tokenizer = Structured()
+    score = Score(tpq=480)
+    streams = tokenizer.encode(score)
+    assert isinstance(streams, list)
+    assert [s.ids for s in streams] == [[]]
+    assert [ids.tolist() for ids in tokenizer.encode_ids(score)] == [[]]
+
+
+def test_overlapping_notes() -> None:
+    """Release repeated attacks in order, even when both pitches match."""
+    tokenizer = MIDILike(
+        TokenizerConfig(use_velocities=False, use_time_signatures=False)
+    )
+    sequence = TokSequence(
+        tokens=[
+            "NoteOn_60",
+            "TimeShift_1.0.8",
+            "NoteOn_60",
+            "TimeShift_1.0.8",
+            "NoteOff_60",
+            "TimeShift_0.4.8",
+            "NoteOff_60",
+        ]
+    )
+    assert tokenizer.tokens_errors(sequence) == 0
+    notes = tokenizer.decode(sequence).tracks[0].notes
+    assert [(n.time, n.duration) for n in notes] == [(0, 16), (8, 12)]
+    assert tokenizer.tokens_errors(TokSequence(tokens=["NoteOff_60"])) == 1
+
+
+@pytest.mark.parametrize("maximum", [(1, 0, 8), "1.0.8"])
+def test_duration_limit(maximum: str | tuple[int, int, int], tmp_path: Path) -> None:
+    """Limit late releases and complete missing ones after a save/load cycle."""
+    tokenizer = MIDILike(TokenizerConfig(use_velocities=False, max_duration=maximum))
+    path = tmp_path / "midi_like.json"
+    tokenizer.save(path)
+    restored = MIDILike(params=path)
+    assert restored.config.additional_params["max_duration"] == (1, 0, 8)
+    for tokens in (["NoteOn_60"], ["NoteOn_60", "TimeShift_2.0.8", "NoteOff_60"]):
+        sequence = TokSequence(tokens=[*tokens])
+        assert restored.tokens_errors(sequence) == 1 / len(tokens)
+        score = restored.decode(sequence)
+        assert score.tracks[0].notes[0].duration == score.tpq

@@ -64,9 +64,13 @@ MusicTokenizer::MusicTokenizer(TokenizerConfig config) : settings(std::move(conf
     if (c.use_control_changes && c.control_change_numbers.contains(64))
         c.use_sustain_pedals = false;
     c.sustain_pedal_duration &= c.use_sustain_pedals;
-    if (c.use_velocities)
+    if (c.use_velocities) {
         for (int i = 1; i <= c.num_velocities; ++i)
             velocities.push_back(127 * i / c.num_velocities);
+        // Preprocessing and encoding use the same nearest bin for all 128 MIDI velocities.
+        for (int i = 0; i < 128; ++i)
+            velocity_indices[i] = detail::nearest(velocities, i);
+    }
     for (const auto& [range, res] : c.beat_res)
         positions_per_beat = std::max(positions_per_beat, res);
     if (positions_per_beat < 1 || positions_per_beat > 16383)
@@ -168,14 +172,41 @@ void time_bins(const Resolution& ranges, int grid, std::vector<int>& ticks, auto
 void MusicTokenizer::add_note_tokens() {
     pitch = labels.size();
     for (int i = settings.pitch_range.first; i <= settings.pitch_range.second; ++i)
-        add("Pitch_" + std::to_string(i), Kind::Pitch, i);
+        add((note_on_off ? "NoteOn_" : "Pitch_") + std::to_string(i), Kind::Pitch, i);
+    note_off = labels.size();
+    if (note_on_off && !settings.use_note_duration_programs.empty())
+        for (int i = settings.pitch_range.first; i <= settings.pitch_range.second; ++i)
+            add("NoteOff_" + std::to_string(i), Kind::NoteOff, i);
     velocity = labels.size();
     for (int v : velocities)
         add("Velocity_" + std::to_string(v), Kind::Velocity, v);
     duration = labels.size();
-    if (!settings.use_note_duration_programs.empty() || settings.sustain_pedal_duration)
+    if ((!note_on_off && !settings.use_note_duration_programs.empty()) ||
+        settings.sustain_pedal_duration)
         time_bins(settings.beat_res, positions_per_beat, durations,
                   [&](auto label, int ticks) { add("Duration_" + label, Kind::Duration, ticks); });
+}
+
+void MusicTokenizer::create_base_vocabulary() {
+    add_note_tokens();
+    add_time_shift_tokens(false);
+    add_additional_tokens();
+}
+
+void MusicTokenizer::add_time_shift_tokens(bool include_zero) {
+    if (include_zero)
+        add("TimeShift_0.0.1", Kind::TimeShift);
+    time_shift = labels.size();
+    // TimeShift shares the duration grid, including when note durations are disabled.
+    if (!durations.empty()) {
+        for (std::size_t i = 0; i < durations.size(); ++i)
+            add("TimeShift_" + labels[duration + i].substr(std::string_view("Duration_").size()),
+                Kind::TimeShift, durations[i]);
+    } else {
+        time_bins(settings.beat_res, positions_per_beat, durations, [&](auto label, int ticks) {
+            add("TimeShift_" + label, Kind::TimeShift, ticks);
+        });
+    }
 }
 
 void MusicTokenizer::add_additional_tokens() {
@@ -191,7 +222,11 @@ void MusicTokenizer::add_additional_tokens() {
     drum = labels.size();
     if (c.use_pitchdrum_tokens)
         for (int i = c.drums_pitch_range.first; i <= c.drums_pitch_range.second; ++i)
-            add("PitchDrum_" + std::to_string(i), Kind::Drum, i);
+            add((note_on_off ? "DrumOn_" : "PitchDrum_") + std::to_string(i), Kind::Drum, i);
+    drum_off = labels.size();
+    if (note_on_off && c.use_pitchdrum_tokens)
+        for (int i = c.drums_pitch_range.first; i <= c.drums_pitch_range.second; ++i)
+            add("DrumOff_" + std::to_string(i), Kind::DrumOff, i);
     chord = labels.size();
     if (c.use_chords) {
         auto quality = [&](const std::string& name) {

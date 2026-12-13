@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <symusic/score.h>
 #include <unordered_map>
@@ -151,6 +152,10 @@ class MusicTokenizer {
     const auto& bend_bins() const { return bends; }
     const auto& control_bins() const { return controls; }
     const auto& meters() const { return signatures; }
+    /// Round timestamps in place using (end tick, ticks per step) sections. The last grid extends
+    /// indefinitely. Set sorted_times to false for unordered note offsets.
+    static void adjust_time_to_tpb(std::span<int> times, const std::vector<Range>& sections,
+                                   bool sorted_times = true);
     /// Return bar and beat starts through the last onset.
     static std::pair<std::vector<int>, std::vector<int>> split_ticks(const Score& score);
     const auto& attribute_controls() const { return attributes; }
@@ -171,6 +176,8 @@ class MusicTokenizer {
     void encode_token_ids(TokSequence& stream) const;
     /// Restore the base IDs of an encoded sequence in place.
     void decode_token_ids(TokSequence& stream) const;
+    /// Save a versioned tokenizer, including vocabulary additions and learned IDs.
+    void save(const std::filesystem::path& path) const;
     /// Save stream IDs and learned-ID flags with optional JSON metadata.
     static void save_tokens(const std::vector<TokSequence>& streams,
                             const std::filesystem::path& path, const std::string& metadata = "{}");
@@ -179,23 +186,31 @@ class MusicTokenizer {
 
   protected:
     explicit MusicTokenizer(TokenizerConfig config);
+    /// Subclasses overriding vocabulary or graph creation call initialize_vocabulary themselves.
+    struct DeferInitialization {};
+    virtual const char* name() const = 0;
+    void restore(const std::vector<std::string>& saved_labels, const std::string& model);
     /// Build the vocabulary, controls and transitions from the most-derived constructor.
     void initialize_vocabulary();
     virtual Events create_global_events(const Score& score) const;
     virtual Events create_track_events(const Score& score, std::size_t track) const;
-    virtual Events add_time_events(const Events& events, int tpq) const = 0;
+    virtual Events add_time_events(const Events& events, int tpq) const;
+    virtual void sort_events(Events& events) const;
     virtual Score tokens_to_score(const std::vector<TokSequence>& streams,
-                                  const Programs& programs) const = 0;
+                                  const Programs& programs) const;
     virtual std::vector<TokSequence> score_to_tokens(const Score& score, bool ids_only,
                                                      bool apply_model,
                                                      const ControlIndexes& indexes) const;
-    virtual Graph create_token_types_graph() const = 0;
-    virtual void create_base_vocabulary() = 0;
+    virtual Graph create_token_types_graph() const;
+    virtual void create_base_vocabulary();
     enum class Kind {
         Other,
         Bar,
         BarEnd,
         Position,
+        TimeShift,
+        NoteOff,
+        DrumOff,
         Pitch,
         Drum,
         Interval,
@@ -221,6 +236,9 @@ class MusicTokenizer {
     };
     TokenId add(std::string label, Kind kind, int value = 0, int extra = 0);
     void add_note_tokens();
+    /// Maximum MIDILike note length in the current meter, or INT32_MAX if uncapped.
+    int max_note_ticks(int ticks_per_beat) const;
+    void add_time_shift_tokens(bool include_zero);
     void add_additional_tokens();
     void add_attributes();
     virtual Events attribute_events(const Score& score, std::size_t track,
@@ -230,6 +248,7 @@ class MusicTokenizer {
     std::string model_json;
     TokenizerConfig settings;
     int positions_per_beat = 0, division = 0;
+    std::array<std::uint8_t, 128> velocity_indices{};
     std::vector<int> velocities, durations, rests, bends, tempo_mspq;
     std::vector<double> tempos;
     double default_tempo = 120;
@@ -240,6 +259,8 @@ class MusicTokenizer {
     std::map<int, TokenId> cc_ids;
     std::array<TokenId, 129> program_ids{}, pedal_ids{}, off_ids{};
     std::array<bool, 129> has_duration{};
+    bool note_on_off = false;
+    TokenId time_shift{}, note_off{}, drum_off{};
     TokenId pitch{}, velocity{}, duration{}, drum{}, interval{}, chord_interval{}, rest{}, tempo{},
         bend{}, key{}, chord{};
     std::vector<Token> tokens;
@@ -269,22 +290,65 @@ class REMI : public MusicTokenizer {
     explicit REMI(TokenizerConfig config = {});
     REMI(TokenizerConfig config, Options options);
     const Options& options() const { return bar_options; }
-    /// Save a versioned tokenizer, including vocabulary additions and learned IDs.
-    void save(const std::filesystem::path& path) const;
+    /// Restore a saved REMI tokenizer and its optional model.
     static REMI load(const std::filesystem::path& path);
 
   protected:
-    /// Subclasses overriding vocabulary or graph creation call initialize_vocabulary themselves.
-    struct DeferInitialization {};
+    const char* name() const override { return "REMI"; }
     REMI(TokenizerConfig config, Options options, DeferInitialization);
     void create_base_vocabulary() override;
-    Graph create_token_types_graph() const override;
     Events add_time_events(const Events& events, int tpq) const override;
-    Score tokens_to_score(const std::vector<TokSequence>& streams,
-                          const Programs& programs) const override;
 
   private:
     Options bar_options;
     TokenId bar{}, bar_end{}, position{};
+};
+
+/// Represent note onsets with relative time shifts and releases with durations.
+class TSD : public MusicTokenizer {
+  public:
+    explicit TSD(TokenizerConfig config = {});
+    /// Restore a saved TSD tokenizer and its optional model.
+    static TSD load(const std::filesystem::path& path);
+
+  protected:
+    TSD(TokenizerConfig config, DeferInitialization);
+    const char* name() const override { return "TSD"; }
+};
+
+/// Represent note starts and releases separately, using relative time shifts.
+class MIDILike : public MusicTokenizer {
+  public:
+    /// Maximum duration in beats, subdivisions and subdivisions per beat.
+    struct Options {
+        std::optional<std::array<int, 3>> max_duration;
+    };
+    explicit MIDILike(TokenizerConfig config = {}, Options options = {});
+    const Options& options() const { return midi_options; }
+    /// Restore a saved MIDILike tokenizer and its optional model.
+    static MIDILike load(const std::filesystem::path& path);
+
+  protected:
+    MIDILike(TokenizerConfig config, Options options, DeferInitialization);
+    const char* name() const override { return "MIDILike"; }
+    void sort_events(Events& events) const override;
+
+  private:
+    Options midi_options;
+};
+
+/// Emit one relative time shift before every note, including simultaneous notes.
+class Structured : public MusicTokenizer {
+  public:
+    explicit Structured(TokenizerConfig config = {});
+    /// Restore a saved Structured tokenizer and its optional model.
+    static Structured load(const std::filesystem::path& path);
+
+  protected:
+    Structured(TokenizerConfig config, DeferInitialization);
+    const char* name() const override { return "Structured"; }
+    void create_base_vocabulary() override;
+    Events add_time_events(const Events& events, int tpq) const override;
+    Graph create_token_types_graph() const override;
 };
 } // namespace miditok

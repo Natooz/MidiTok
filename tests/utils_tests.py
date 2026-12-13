@@ -56,10 +56,10 @@ MIDI_PATHS_ONE_TRACK_HARD = [
 ]
 
 # TOKENIZATIONS
-# The installed 4.x wheel currently exposes REMI. Keep the full 3.x matrix.
+# Limit only the native run to the ported tokenizers.
 if hasattr(Score, "read_midi"):
-    ALL_TOKENIZATIONS = ["REMI"]
-    TOKENIZATIONS_TRAIN = ["REMI"]
+    ALL_TOKENIZATIONS = ["REMI", "TSD", "MIDILike", "Structured"]
+    TOKENIZATIONS_TRAIN = ["REMI", "TSD"]
 else:
     ALL_TOKENIZATIONS = miditok.tokenizations.__all__
     TOKENIZATIONS_TRAIN = ["REMI", "TSD", "MMM"]

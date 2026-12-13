@@ -41,6 +41,25 @@ inspection. For example, building BEAT enables programs on its own copy.
 Reusing the original config for REMI must give the same result in either
 construction order. Save the effective shared and tokenizer-specific settings.
 
+### Relative timing
+
+TSD emits time shifts between events and duration tokens for notes. MIDILike
+uses explicit releases for programs configured to carry durations. When a pitch
+overlaps itself, each release closes the oldest active note of that pitch and
+program. Set a limit to truncate long notes and finish notes missing a release.
+
+```cpp
+miditok::MIDILike tokenizer(config, {.max_duration = std::array{1, 0, 8}});
+```
+
+The Python equivalent is `MIDILike(TokenizerConfig(max_duration=(1, 0, 8)))`.
+The triple gives whole beats, additional subdivisions and subdivisions per
+beat. The example caps each note at one beat in the current meter.
+
+Structured emits one time shift per note, including `TimeShift_0.0.1` for a
+simultaneous attack. A pause longer than the largest shift is clipped to that
+shift. An empty score in per-track mode yields one empty sequence.
+
 ### Return shapes
 
 `encode` always returns `std::vector<TokSequence>` in C++. A stream can contain

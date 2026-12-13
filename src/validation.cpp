@@ -1,16 +1,37 @@
+#include <deque>
 #include <miditok/miditok.h>
 
 namespace miditok {
-Graph REMI::create_token_types_graph() const {
+Graph Structured::create_token_types_graph() const {
+    Graph graph;
+    const auto& c = settings;
+    const std::set<std::string> pitches{"Pitch", "PitchDrum"};
+    graph["TimeShift"] = c.use_programs ? std::set<std::string>{"Program"} : pitches;
+    if (c.use_programs)
+        graph["Program"] = pitches;
+    if (c.use_velocities)
+        graph["Pitch"] = {"Velocity"};
+    auto& next = graph[c.use_velocities ? "Velocity" : "Pitch"];
+    if (!c.use_note_duration_programs.empty()) {
+        next.insert("Duration");
+        graph["Duration"] = {"TimeShift"};
+    }
+    if (c.use_note_duration_programs.size() < 129)
+        next.insert("TimeShift");
+    graph["PitchDrum"] = graph["Pitch"];
+    return graph;
+}
+Graph MusicTokenizer::create_token_types_graph() const {
     Graph result;
     std::set<std::string> types;
     for (const auto& label : labels)
         types.insert(label.substr(0, label.find('_')));
     const auto& c = settings;
     const bool programs = c.use_programs && !c.program_changes;
-    const bool duration = !c.use_note_duration_programs.empty();
+    const bool duration = !note_on_off && !c.use_note_duration_programs.empty();
     const bool optional = duration && c.use_note_duration_programs.size() < 129;
-    const std::set<std::string> pitches{"Pitch", "PitchDrum", "PitchIntervalChord",
+    const std::set<std::string> pitches{note_on_off ? "NoteOn" : "Pitch",
+                                        note_on_off ? "DrumOn" : "PitchDrum", "PitchIntervalChord",
                                         "PitchIntervalTime"};
     auto notes = programs ? std::set<std::string>{"Program"} : pitches;
     if (c.program_changes)
@@ -18,6 +39,11 @@ Graph REMI::create_token_types_graph() const {
     auto following = notes;
     following.insert(
         {"Position", "Bar", "Rest", "Pedal", "PedalOff", "PitchBend", "ControlChange", "Chord"});
+    const bool relative = types.contains("TimeShift");
+    if (note_on_off)
+        following.insert({"NoteOff", "DrumOff"});
+    if (relative)
+        following.insert({"TimeShift", "Tempo", "TimeSig", "KeySig"});
     for (const auto& type : types) {
         auto& next = result[type];
         if (type == "Bar") {
@@ -25,7 +51,7 @@ Graph REMI::create_token_types_graph() const {
                 next = {"TimeSig"};
             else
                 next = {"Bar", "Position"};
-            if (bar_options.use_bar_end_tokens)
+            if (vocab().contains("Bar_End"))
                 next.insert("Bar");
         } else if (type == "Position") {
             next = notes;
@@ -43,12 +69,16 @@ Graph REMI::create_token_types_graph() const {
             }
         } else if (type == "Program") {
             next = pitches;
+            if (note_on_off)
+                next.insert({"NoteOff", "DrumOff"});
             next.insert({"PitchBend", "ControlChange", "Chord", "KeySig"});
             if (!one_token_stream() && c.program_changes)
                 next.insert({"Bar", "Rest"});
+            if (relative && c.program_changes)
+                next.insert(following.begin(), following.end());
         } else if (type == "Pedal" && c.sustain_pedal_duration)
             next = {"Duration"};
-        else if (type == "Rest")
+        else if (type == "Rest" && !relative)
             next = {"Rest", "Position", "Bar", "TimeSig"};
         else if (type == "Chord")
             next = notes;
@@ -86,16 +116,34 @@ double MusicTokenizer::tokens_errors(const TokSequence& input) const {
     std::string previous;
     std::set<std::pair<int, int>> pitches;
     std::map<int, int> onset, last;
+    std::map<std::pair<int, int>, std::deque<std::int64_t>> active;
+    std::int64_t time = 0;
+    int step = division / positions_per_beat;
+    int maximum = max_note_ticks(division);
     for (auto id : stream.ids) {
         auto type = labels.at(id).substr(0, labels[id].find('_'));
         auto [kind, value, extra] = tokens[id];
         bool invalid =
             !previous.empty() && (!graph.contains(previous) || !graph.at(previous).contains(type));
-        if (kind == Kind::Bar || kind == Kind::Rest || kind == Kind::Position) {
+        if (kind == Kind::TimeShift || kind == Kind::Bar || kind == Kind::Rest ||
+            kind == Kind::Position) {
             if (kind == Kind::Position && value <= position)
                 invalid = true;
             position = kind == Kind::Position ? value : -1;
             pitches.clear();
+            if (note_on_off)
+                time += std::int64_t(value) * step;
+        } else if (kind == Kind::Meter && note_on_off) {
+            step = division * 4 / extra / positions_per_beat;
+            maximum = max_note_ticks(division * 4 / extra);
+        } else if (kind == Kind::NoteOff || kind == Kind::DrumOff) {
+            auto& starts = active[{program, value}];
+            if (starts.empty())
+                invalid = true;
+            else {
+                invalid |= time - starts.front() > maximum;
+                starts.pop_front();
+            }
         } else if (kind == Kind::Program)
             program = value;
         else if (kind == Kind::Pitch || kind == Kind::Drum || kind == Kind::Interval ||
@@ -107,12 +155,16 @@ double MusicTokenizer::tokens_errors(const TokSequence& input) const {
             else
                 onset[program] = value;
             last[program] = value;
+            if (note_on_off && has_duration[program + 1])
+                active[{program, value}].push_back(time);
             if (settings.remove_duplicated_notes && !pitches.emplace(program, value).second)
                 invalid = true;
         }
         errors += invalid;
         previous = type;
     }
+    for (const auto& [key, starts] : active)
+        errors += starts.size();
     return double(errors) / (input.ids.empty() ? stream.ids.size() : input.ids.size());
 }
 } // namespace miditok

@@ -4,6 +4,32 @@
 
 namespace miditok {
 using namespace detail;
+// Each meter's grid starts at the preceding section boundary.
+static int grid_tick(int time, int start, int step) {
+    if (step == 1)
+        return time;
+    return tick(start + std::int64_t(std::nearbyint((double(time) - start) / step)) * step);
+}
+
+void MusicTokenizer::adjust_time_to_tpb(std::span<int> times, const std::vector<Range>& sections,
+                                        bool sorted_times) {
+    if (sections.empty() || std::any_of(sections.begin(), sections.end(),
+                                        [](auto section) { return section.second <= 0; }))
+        throw std::invalid_argument("Expected meter sections with positive step sizes");
+    auto section = sections.begin();
+    const auto last = sections.end() - 1;
+    for (auto& time : times) {
+        if (sorted_times) {
+            while (section != last && time >= section->first)
+                ++section;
+        } else
+            section = std::upper_bound(sections.begin(), last, time,
+                                       [](int t, const Range& grid) { return t < grid.first; });
+        time =
+            grid_tick(time, section == sections.begin() ? 0 : section[-1].first, section->second);
+    }
+}
+
 Score MusicTokenizer::preprocess_score(const Score& input) const {
     const auto& c = settings;
     auto changes = input.time_signatures;
@@ -43,10 +69,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
     auto step_at = [&](int t) { return beat(score, t) / positions_per_beat; };
     auto quantize = [&](int value) {
         const auto& ts = meter_at(score, value);
-        const int step = max_den / ts.denominator;
-        if (step == 1)
-            return value;
-        return tick(ts.time + std::int64_t(std::nearbyint(double(value - ts.time) / step)) * step);
+        return grid_tick(value, ts.time, max_den / ts.denominator);
     };
     auto length = [&](int time, int ticks) {
         int step = step_at(time);
@@ -168,11 +191,18 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
         else
             sort_time(notes);
         for (auto& note : notes) {
-            note.time = quantize(note.time);
-            if (has_duration[program + 1])
-                note.duration = length(note.time, note.duration);
+            const int onset = quantize(note.time);
+            if (has_duration[program + 1]) {
+                // NoteOff lives on the grid at the release, which can be in a later meter.
+                if (note_on_off) {
+                    const auto end = quantize(note.end());
+                    note.duration = end > onset ? end - onset : step_at(onset);
+                } else
+                    note.duration = length(onset, note.duration);
+            }
+            note.time = onset;
             if (c.use_velocities)
-                note.velocity = velocities[nearest(velocities, note.velocity)];
+                note.velocity = velocities[velocity_indices.at(note.velocity)];
         }
         if (c.remove_duplicated_notes) {
             std::sort(notes.begin(), notes.end(), [](auto& a, auto& b) {

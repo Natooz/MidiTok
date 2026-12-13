@@ -35,7 +35,7 @@ if(NOT NLOHMANN_JSON_INCLUDE_DIR)
 endif()
 
 add_library(miditok STATIC src/music_tokenizer.cpp src/preprocess.cpp src/vocabulary.cpp
-    src/remi.cpp src/validation.cpp src/attributes.cpp src/serialization.cpp src/model.cpp)
+    src/remi.cpp src/time_shift.cpp src/decode.cpp src/validation.cpp src/attributes.cpp src/serialization.cpp src/model.cpp)
 target_include_directories(miditok PRIVATE "${NLOHMANN_JSON_INCLUDE_DIR}")
 add_library(miditok::miditok ALIAS miditok)
 target_compile_features(miditok PUBLIC cxx_std_20)

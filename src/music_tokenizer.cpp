@@ -27,7 +27,7 @@ Events MusicTokenizer::create_track_events(const Score& score, std::size_t index
     const auto& c = settings;
     const int p = track.is_drum ? -1 : track.program;
     Events events;
-    events.reserve(notes.size() * 4);
+    events.reserve(notes.size() * (note_on_off && c.use_programs ? 5 : 4));
     auto emit = [&](TokenId id, int time, int end = 0) {
         if (c.use_programs && !c.program_changes)
             events.push_back({program_ids[p + 1], time, p, end});
@@ -129,9 +129,15 @@ Events MusicTokenizer::create_track_events(const Score& score, std::size_t index
         }
         emit(id, note.time, note.end());
         if (c.use_velocities)
-            events.push_back({velocity + nearest(velocities, note.velocity), note.time, p});
-        if (has_duration[p + 1])
-            events.push_back({duration_id(note.time, note.duration), note.time, p, note.end()});
+            events.push_back({velocity + velocity_indices.at(note.velocity), note.time, p});
+        if (has_duration[p + 1]) {
+            if (note_on_off) {
+                auto off = percussion ? drum_off + note.pitch - c.drums_pitch_range.first
+                                      : note_off + note.pitch - c.pitch_range.first;
+                emit(off, note.end(), note.end());
+            } else
+                events.push_back({duration_id(note.time, note.duration), note.time, p, note.end()});
+        }
     }
     return events;
 }
@@ -143,6 +149,8 @@ Event MusicTokenizer::to_event(TokenEvent e) const {
     const auto& token = tokens[e.id];
     switch (token.kind) {
     case Kind::Pitch:
+    case Kind::NoteOff:
+    case Kind::DrumOff:
     case Kind::Drum:
     case Kind::Interval:
     case Kind::ChordInterval:
@@ -166,6 +174,7 @@ Event MusicTokenizer::to_event(TokenEvent e) const {
         event.value = tempos[token.value];
         break;
     case Kind::Duration:
+    case Kind::TimeShift:
     case Kind::Rest:
         event.desc = e.end < 0 ? "PedalDuration" : std::to_string(e.end - e.time) + " ticks";
         break;
@@ -224,14 +233,17 @@ std::pair<std::vector<int>, std::vector<int>> MusicTokenizer::split_ticks(const 
     return {std::move(bars), std::move(beats)};
 }
 
+void MusicTokenizer::sort_events(Events& events) const { sort_time(events); }
+
 std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, bool ids_only,
                                                          bool apply_model,
                                                          const ControlIndexes& indexes) const {
     const auto globals = create_global_events(score);
-    const auto count = one_token_stream() || (score.tracks.empty() &&
-                                              (settings.use_tempos || settings.use_key_signatures))
-                           ? 1
-                           : score.tracks.size();
+    // Structured preserves a single empty sequence even without global events.
+    const bool keep_empty =
+        score.tracks.empty() && (settings.use_tempos || settings.use_key_signatures ||
+                                 dynamic_cast<const Structured*>(this));
+    const auto count = one_token_stream() || keep_empty ? 1 : score.tracks.size();
     std::vector<Events> tracks(count, globals);
     std::vector<int> bars, beats;
     if (!ids_only || !indexes.empty() || (apply_model && is_trained()))
@@ -243,12 +255,15 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
             events.insert(events.end(), ac.begin(), ac.end());
         }
         auto notes = create_track_events(score, i);
-        events.insert(events.end(), notes.begin(), notes.end());
+        if (events.empty())
+            events = std::move(notes);
+        else
+            events.insert(events.end(), notes.begin(), notes.end());
     }
     std::vector<TokSequence> streams;
     for (std::size_t i = 0; i < count; ++i) {
         auto& events = tracks[i];
-        sort_time(events);
+        sort_events(events);
         if (one_token_stream() && settings.program_changes) {
             Events with_programs;
             int previous = -2;
