@@ -74,7 +74,19 @@ class DataCollator:
         out_batch = {}
         inputs = [None, None, None]  # x, x_dec, y
 
-        # Figure out inputs
+        # Drop unreadable samples as a unit so labels stay aligned with inputs.
+        batch = [
+            sample
+            for sample in batch
+            if self.inputs_kwarg_name not in sample
+            or (
+                sample[self.inputs_kwarg_name] is not None
+                and len(sample[self.inputs_kwarg_name])
+            )
+        ]
+        if not batch:
+            return {}
+
         for i, key in enumerate(
             (
                 self.inputs_kwarg_name,
@@ -83,11 +95,7 @@ class DataCollator:
             )
         ):
             if key in batch[0]:
-                inputs[i] = [
-                    sample[key]
-                    for sample in batch
-                    if sample[key] is not None and len(sample[key]) > 0
-                ]
+                inputs[i] = [sample[key] for sample in batch]
         x, x_dec, y = inputs
 
         # Copy labels, decoder input has priority over x

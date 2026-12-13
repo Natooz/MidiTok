@@ -1,3 +1,4 @@
+#include "dataset.h"
 #include "docstrings.h"
 #include <algorithm>
 #include <miditok/miditok.h>
@@ -29,26 +30,50 @@ nb::object python_score(const Score& score) {
         nb::cast(symusic::to_arrow(score)));
 }
 
-// Hold the exporting capsules until Symusic has copied the whole score.
+/// Keep the exporter alive until Symusic has decoded the score or event list.
+auto read_arrow(nb::handle input, auto decode) {
+    auto pair = nb::cast<nb::tuple>(input.attr("__arrow_c_array__")());
+    if (pair.size() != 2 || !PyCapsule_IsValid(pair[0].ptr(), "arrow_schema") ||
+        !PyCapsule_IsValid(pair[1].ptr(), "arrow_array"))
+        throw nb::type_error("Expected valid Symusic Arrow capsules");
+    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(pair[0].ptr(), "arrow_schema"));
+    auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(pair[1].ptr(), "arrow_array"));
+    nb::gil_scoped_release release;
+    return decode(*schema, *array);
+}
+
 Score read_score(nb::handle input) {
     if (nb::hasattr(input, "instruments") && nb::hasattr(input, "ticks_per_beat"))
         return read_score(nb::module_::import_("miditok.utils").attr("miditoolkit_to_symusic")(input));
     if (!nb::hasattr(input, "__arrow_c_array__")) {
         auto path = nb::cast<std::filesystem::path>(input);
-        if (path.extension() == ".abc" || path.extension() == ".ABC")
+        if (detail::lower_ascii(path.extension()) == ".abc")
             return read_score(
                 nb::module_::import_("symusic").attr("Score").attr("read_abc")(input));
         nb::gil_scoped_release release;
         return Score::read_midi(path);
     }
-    auto pair = nb::cast<nb::tuple>(input.attr("__arrow_c_array__")());
-    if (pair.size() != 2 || !PyCapsule_IsValid(pair[0].ptr(), "arrow_schema") ||
-        !PyCapsule_IsValid(pair[1].ptr(), "arrow_array"))
-        throw nb::type_error("Expected a Symusic score with valid Arrow capsules");
-    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(pair[0].ptr(), "arrow_schema"));
-    auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(pair[1].ptr(), "arrow_array"));
-    nb::gil_scoped_release release;
-    return symusic::score_from_arrow<symusic::Tick>(*schema, *array);
+    return read_arrow(input, [](const auto& schema, const auto& array) {
+        return symusic::score_from_arrow<symusic::Tick>(schema, array);
+    });
+}
+
+Score read_abc(const std::filesystem::path& path) {
+    nb::gil_scoped_acquire acquire;
+    try {
+        return read_score(nb::cast(path));
+    } catch (const nb::python_error& error) {
+        if (error.matches(nb::module_::import_("symusic").attr("ParseError")))
+            throw symusic::ParseError(error.what());
+        throw;
+    }
+}
+
+nb::list python_scores(const std::vector<Score>& scores) {
+    nb::list result;
+    for (const auto& score : scores)
+        result.append(python_score(score));
+    return result;
 }
 
 /// Translate omitted axes into empty lists for both augmentation entry points.
@@ -321,8 +346,8 @@ nb::object decode(const MusicTokenizer& tokenizer, nb::object tokens,
     }
     auto result = python_score(score);
     if (!output_path.is_none()) {
-        auto ext = nb::cast<std::filesystem::path>(output_path).extension();
-        result.attr(ext == ".abc" || ext == ".ABC" ? "write_abc" : "write_midi")(output_path);
+        auto ext = detail::lower_ascii(nb::cast<std::filesystem::path>(output_path).extension());
+        result.attr(ext == ".abc" ? "write_abc" : "write_midi")(output_path);
     }
     return result;
 }
@@ -371,7 +396,7 @@ void train(MusicTokenizer& self, std::size_t size, nb::object model, nb::object 
         bool abc = false;
         for (auto path : nb::iter(files)) {
             auto file = nb::cast<std::filesystem::path>(path);
-            abc |= file.extension() == ".abc" || file.extension() == ".ABC";
+            abc |= detail::lower_ascii(file.extension()) == ".abc";
             paths.push_back(file);
         }
         if (!abc) {
@@ -459,11 +484,6 @@ REMI::Options read_remi_options(nb::object config, std::optional<int> max_bar = 
         options.add_trailing_bars = nb::cast<bool>(extra["add_trailing_bars"]);
     return options;
 }
-REMI make_remi(nb::object config, std::optional<int> max_bar, nb::object params) {
-    if (!params.is_none())
-        return REMI::load(nb::cast<std::filesystem::path>(params));
-    return REMI(read_config(config), read_remi_options(config, max_bar));
-}
 nb::object config_object(const MusicTokenizer& self) {
     auto data = nb::module_::import_("json").attr("loads")(self.config().to_json());
     nb::dict options;
@@ -512,6 +532,8 @@ template <class Base> struct PyTokenizer : Base, PythonHooks {
     NB_TRAMPOLINE(Base);
     explicit PyTokenizer(Base tokenizer) : Base(std::move(tokenizer)) {}
     using Kind = typename Base::Kind;
+    using Base::load_model;
+    using Base::model_json;
     void initialize() {
         // Python can call super() only after nanobind marks the C++ instance ready.
         auto self = nb_trampoline.base();
@@ -692,10 +714,24 @@ MIDILike::Options read_midi_options(nb::object config) {
     return options;
 }
 /// Restore an artifact or translate Python options before C++ construction.
-template <class Tokenizer> Tokenizer make_tokenizer(nb::object config, nb::object params) {
-    if (!params.is_none())
-        return Tokenizer::load(nb::cast<std::filesystem::path>(params));
+template <class Tokenizer>
+Tokenizer make_tokenizer(nb::object config, nb::object params,
+                         std::optional<int> max_bar = std::nullopt) {
+    if (!params.is_none()) {
+        auto path = nb::cast<std::filesystem::path>(params);
+        try {
+            return Tokenizer::load(path);
+        } catch (const std::invalid_argument&) {
+            // Python also accepts another untrained tokenizer's shared settings.
+            config = nb::module_::import_("miditok._hub").attr("_other_config")(
+                nb::type<Tokenizer>(), path);
+            if (config.is_none())
+                throw;
+        }
+    }
     auto settings = read_config(config);
+    if constexpr (std::is_same_v<Tokenizer, REMI>)
+        return REMI(std::move(settings), read_remi_options(config, max_bar));
     if constexpr (std::is_same_v<Tokenizer, PerTok>) {
         if (config.is_none())
             throw nb::value_error("PerTok requires ticks_per_quarter");
@@ -754,9 +790,33 @@ template <class Tokenizer> Tokenizer make_tokenizer(nb::object config, nb::objec
         return Tokenizer(std::move(settings));
 }
 
+/// Spawned PyTorch workers need the effective config, added IDs and trained model.
+template <class T> void bind_pickle(nb::class_<T, MusicTokenizer, PyTokenizer<T>>& cls) {
+    cls.def("__getstate__", [](const T& self) {
+        const auto& native = dynamic_cast<const PyTokenizer<T>&>(self);
+        std::vector<std::vector<std::string>> columns(self.num_vocabs());
+        for (std::size_t col = 0; col < columns.size(); ++col)
+            for (TokenId id = 0; id < self.vocab(col).size(); ++id)
+                columns[col].push_back(self.id_to_token(id, col));
+        return nb::make_tuple(config_object(self), columns, native.model_json);
+    }).def("__setstate__", [](T* self, nb::tuple state) {
+        auto config = nb::borrow<nb::object>(state[0]);
+        auto* native = new (self) PyTokenizer<T>(make_tokenizer<T>(config, nb::none()));
+        native->initialize();
+        auto columns = nb::cast<std::vector<std::vector<std::string>>>(state[1]);
+        for (std::size_t col = 0; col < columns.size(); ++col)
+            for (std::size_t id = native->vocab(col).size(); id < columns[col].size(); ++id)
+                native->add_to_vocab(columns[col][id], col);
+        auto model = nb::cast<std::string>(state[2]);
+        if (!model.empty())
+            native->load_model(std::move(model));
+    });
+}
+
 /// Bind the shared Python constructor and equality checks for built-in tokenizers.
 template <class Tokenizer> void bind_tokenizer(nb::module_& m, const char* name, const char* doc) {
     nb::class_<Tokenizer, MusicTokenizer, PyTokenizer<Tokenizer>> cls(m, name, doc);
+    bind_pickle(cls);
     if constexpr (std::is_same_v<Tokenizer, PerTok>) {
         auto offsets = [](const PerTok& self) {
             return nb::module_::import_("numpy").attr("array")(self.microtiming_tick_values(),
@@ -973,16 +1033,7 @@ NB_MODULE(_core, m) {
                                                 restrict_range, velocity_range, ticks, minimum);
             AugmentationDatasetOptions files{output.value_or(root), copy, report, workers};
             // Only ABC files need the optional Symusic Python converters.
-            files.read_abc = [](const std::filesystem::path& path) {
-                nb::gil_scoped_acquire acquire;
-                try {
-                    return read_score(nb::cast(path));
-                } catch (const nb::python_error& error) {
-                    if (error.matches(nb::module_::import_("symusic").attr("ParseError")))
-                        throw symusic::ParseError(error.what());
-                    throw;
-                }
-            };
+            files.read_abc = read_abc;
             files.write_abc = [](const Score& score, const std::filesystem::path& path) {
                 nb::gil_scoped_acquire acquire;
                 python_score(score).attr("write_abc")(path);
@@ -1009,6 +1060,66 @@ NB_MODULE(_core, m) {
                 "copy_original_in_new_location: bool = True, save_data_aug_report: bool = True, "
                 "parallel_workers_size: int = ...) -> None"));
 
+    // Read just the fields needed for metadata queries. Exporting the entire
+    // score through Arrow would also copy every note and controller.
+    m.def("get_score_programs", [](nb::handle score) {
+        Programs programs;
+        for (auto track : nb::iter(score.attr("tracks")))
+            programs.emplace_back(nb::cast<int>(track.attr("program")),
+                                  nb::cast<bool>(track.attr("is_drum")));
+        return programs;
+    }, "score"_a, docs::miditok_get_score_programs,
+    nb::sig("def get_score_programs(score: Score[Tick]) -> list[tuple[int, bool]]"));
+
+    m.def("is_track_empty", [](nb::handle track, bool controls, bool pedals, bool bends) {
+        auto empty = [&](const char* field) {
+            nb::object events = track.attr(field);
+            return nb::len(events) == 0;
+        };
+        return empty("notes") && (!controls || empty("controls")) &&
+               (!bends || empty("pitch_bends")) && (!pedals || !nb::len(track.attr("pedals")()));
+    }, "track"_a, "check_controls"_a = false, "check_pedals"_a = false,
+    "check_pitch_bend"_a = false, docs::miditok_is_track_empty,
+    nb::sig("def is_track_empty(track: Track[Tick], check_controls: bool = False, "
+            "check_pedals: bool = False, check_pitch_bend: bool = False) -> bool"));
+
+    m.def("compute_ticks_per_bar", [](nb::handle meter, int division) {
+        return compute_ticks_per_bar({0, nb::cast<int>(meter.attr("numerator")),
+                                     nb::cast<int>(meter.attr("denominator"))}, division);
+    }, "time_sig"_a, "time_division"_a, docs::miditok_compute_ticks_per_bar,
+    nb::sig("def compute_ticks_per_bar(time_sig: TimeSignature[Tick], time_division: int) -> int"));
+
+    m.def("detect_chords",
+          [](nb::object notes, nb::object sections, nb::handle maps, std::optional<int> program,
+             bool root, int resolution, int offset, std::optional<Range> unknown, int limit) {
+              if (limit < 5 && PyErr_WarnEx(PyExc_UserWarning,
+                      "simul_notes_limit must be >= 5. Setting it to 5.", 1) < 0)
+                  throw nb::python_error();
+              if (!nb::hasattr(notes, "__arrow_c_array__")) {
+                  auto symusic = nb::module_::import_("symusic");
+                  notes = symusic.attr("EventList")(symusic.attr("Note"), notes);
+              }
+              if (nb::hasattr(sections, "tolist"))
+                  sections = sections.attr("tolist")();
+              auto ticks = nb::cast<std::vector<Range>>(sections);
+              auto patterns = nb::cast<ChordMaps>(nb::list(maps.attr("items")()));
+              auto events = read_arrow(notes, [&](const auto& schema, const auto& array) {
+                  auto values =
+                      symusic::events_from_arrow<symusic::Note<symusic::Tick>>(schema, array);
+                  return detect_chords(values, ticks, patterns,
+                                       {program, root, resolution, offset, unknown, limit});
+              });
+              return python_events(events);
+          }, "notes"_a, "ticks_per_beat"_a, "chord_maps"_a, "program"_a = nb::none(),
+          "specify_root_note"_a = true, "beat_res"_a = 4, "onset_offset"_a = 1,
+          "unknown_chords_num_notes_range"_a = nb::none(), "simul_notes_limit"_a = 10,
+          docs::miditok_detect_chords,
+          nb::sig("def detect_chords(notes: Sequence[Note[Tick]], ticks_per_beat: ArrayLike, "
+                  "chord_maps: Mapping[str, Sequence[int]], program: int | None = None, "
+                  "specify_root_note: bool = True, beat_res: int = 4, onset_offset: int = 1, "
+                  "unknown_chords_num_notes_range: tuple[int, int] | None = None, "
+                  "simul_notes_limit: int = 10) -> list[Event]"));
+
     m.def("compute_ticks_per_beat", &compute_ticks_per_beat, "time_sig_denominator"_a,
           "time_division"_a, "Return ticks per beat for a time signature denominator.");
     m.def("_merge_tracks", [](nb::object input, bool effects, bool by_program) {
@@ -1016,6 +1127,40 @@ NB_MODULE(_core, m) {
         merge_tracks(score, effects, by_program);
         return python_score(score);
     }, "score"_a, "effects"_a, "by_program"_a);
+    m.def("merge_tracks_per_class",
+          [](nb::object input, const std::optional<std::vector<int>>& classes,
+             const std::optional<std::map<int, int>>& programs,
+             const std::optional<std::map<int, int>>& limits,
+             const std::optional<std::vector<int>>& valid, bool filter) {
+              auto score = read_score(input);
+              {
+                  nb::gil_scoped_release release;
+                  merge_tracks_per_class(score, classes, programs.value_or(std::map<int, int>{}),
+                                         limits.value_or(std::map<int, int>{}), valid, filter);
+              }
+              input.attr("tracks") = python_score(score).attr("tracks");
+          }, "score"_a, "classes_to_merge"_a = nb::none(), "new_program_per_class"_a = nb::none(),
+          "max_num_of_tracks_per_inst_class"_a = nb::none(), "valid_programs"_a = nb::none(),
+          "filter_pitches"_a = true, docs::miditok_merge_tracks_per_class,
+          nb::sig("def merge_tracks_per_class(score: Score[Tick], classes_to_merge: Sequence[int] | None = None, "
+                  "new_program_per_class: dict[int, int] | None = None, "
+                  "max_num_of_tracks_per_inst_class: dict[int, int] | None = None, "
+                  "valid_programs: Sequence[int] | None = None, filter_pitches: bool = True) -> None"));
+    m.def("filter_dataset",
+          [](const std::vector<std::filesystem::path>& paths, nb::object valid, bool remove) {
+              std::function<bool(const Score&, const std::filesystem::path&)> predicate;
+              if (!valid.is_none())
+                  predicate = [&](const Score& score, const std::filesystem::path& path) {
+                      nb::gil_scoped_acquire acquire;
+                      return bool(nb::bool_(valid(python_score(score), path)));
+                  };
+              nb::gil_scoped_release release;
+              return filter_dataset(paths, predicate, remove, read_abc);
+          }, "files_paths"_a, "valid_fn"_a = nb::none(), "delete_invalid_files"_a = false,
+          docs::miditok_filter_dataset,
+          nb::sig("def filter_dataset(files_paths: Sequence[str | PathLike[str]], "
+                  "valid_fn: Callable[[Score[Tick], Path], bool] | None = None, "
+                  "delete_invalid_files: bool = False) -> list[Path]"));
     m.def("_fix_offsets_overlapping_notes", [](nb::object input) {
         auto score = read_score(input);
         fix_offsets_overlapping_notes(score.tracks.at(0));
@@ -1040,18 +1185,70 @@ NB_MODULE(_core, m) {
             result.append(independent ? nb::cast(row) : nb::cast(row.front()));
         return result;
     }, "score"_a, "tracks_indep"_a = false, "Count note onsets per bar, optionally by track.");
+    m.def("split_score_per_ticks", [](nb::object input, const std::vector<int>& ticks) {
+        return python_scores(split_score_per_ticks(read_score(input), ticks));
+    }, "score"_a, "ticks"_a, docs::miditok_split_score_per_ticks,
+    nb::sig("def split_score_per_ticks(score: Score[Tick], ticks: Sequence[int]) -> list[Score[Tick]]"));
+    m.def("split_score_per_note_density", [](nb::object input, int maximum, double average,
+                                             int overlap, std::optional<int> minimum) {
+        return python_scores(split_score_per_note_density(read_score(input), maximum, average,
+                                                          overlap, minimum));
+    }, "score"_a, "max_seq_len"_a, "average_num_tokens_per_note"_a, "num_overlap_bars"_a = 1,
+    "min_seq_len"_a = nb::none(), docs::miditok_split_score_per_note_density,
+    nb::sig("def split_score_per_note_density(score: Score[Tick], max_seq_len: int, "
+            "average_num_tokens_per_note: float, num_overlap_bars: int = 1, "
+            "min_seq_len: int | None = None) -> list[Score[Tick]]"));
+    m.def("split_seq_in_subsequences", [](nb::object seq, int minimum, int maximum) {
+        nb::list parts;
+        for (auto [start, end] : subsequence_ranges(nb::len(seq), minimum, maximum))
+            parts.append(seq[nb::slice(start, end, 1)]);
+        return parts;
+    }, "seq"_a, "min_seq_len"_a, "max_seq_len"_a, docs::miditok_split_seq_in_subsequences,
+    nb::sig("def split_seq_in_subsequences(seq: Sequence[_T], min_seq_len: int, "
+            "max_seq_len: int) -> list[Sequence[_T]]"));
+    m.def("split_tokens_files_to_subsequences", &split_tokens_files_to_subsequences,
+          "files_paths"_a, "out_dir"_a, "min_seq_len"_a, "max_seq_len"_a,
+          "one_token_stream"_a = true, nb::call_guard<nb::gil_scoped_release>(),
+          docs::miditok_split_tokens_files_to_subsequences);
+    m.def("_load_training_ids", [](const std::filesystem::path& path) {
+        auto streams = MusicTokenizer::load_tokens(path);
+        if (streams.size() != 1)
+            throw nb::value_error("DatasetJSON requires one stream per file");
+        return python_ids(streams.front());
+    });
+    m.def("get_average_num_tokens_per_note",
+          [](const MusicTokenizer& tokenizer, const std::vector<std::filesystem::path>& paths) {
+              nb::gil_scoped_release release;
+              return get_average_num_tokens_per_note(tokenizer, paths, read_abc);
+          }, "tokenizer"_a, "files_paths"_a, docs::miditok_get_average_num_tokens_per_note);
+    m.def("split_files_for_training",
+          [](std::vector<std::filesystem::path> paths, const MusicTokenizer& tokenizer,
+             const std::filesystem::path& output, int maximum, std::optional<double> average,
+             int overlap, std::optional<int> minimum, nb::object preprocess, int workers) {
+              TrainingSplitOptions options{average, overlap, minimum, {}, workers, read_abc};
+              if (!preprocess.is_none())
+                  options.preprocessing_method = [&](Score score) {
+                      nb::gil_scoped_acquire acquire;
+                      return read_score(preprocess(python_score(score)));
+                  };
+              nb::gil_scoped_release release;
+              return split_files_for_training(std::move(paths), tokenizer, output, maximum, options);
+          }, "files_paths"_a, "tokenizer"_a, "save_dir"_a, "max_seq_len"_a,
+          "average_num_tokens_per_note"_a = nb::none(), "num_overlap_bars"_a = 1,
+          "min_seq_len"_a = nb::none(), "preprocessing_method"_a = nb::none(),
+          "parallel_workers_size"_a = std::min(32u, std::thread::hardware_concurrency() + 4),
+          docs::miditok_split_files_for_training,
+          nb::sig("def split_files_for_training(files_paths: Sequence[str | PathLike[str]], "
+                  "tokenizer: MusicTokenizer, save_dir: str | PathLike[str], max_seq_len: int, "
+                  "average_num_tokens_per_note: float | None = None, num_overlap_bars: int = 1, "
+                  "min_seq_len: int | None = None, preprocessing_method: Callable[[Score[Tick]], "
+                  "Score[Tick]] | None = None, parallel_workers_size: int = ...) -> list[Path]"));
     m.def("split_score_per_beats", [](nb::object input, int maximum, int minimum) {
-        nb::list result;
-        for (auto& chunk : split_score_per_beats(read_score(input), maximum, minimum))
-            result.append(python_score(chunk));
-        return result;
+        return python_scores(split_score_per_beats(read_score(input), maximum, minimum));
     }, "score"_a, "max_num_beats"_a, "min_num_beats"_a = 1,
     "Split into scores with local time origins at beat boundaries.");
     m.def("split_score_per_tracks", [](nb::object input) {
-        nb::list result;
-        for (auto& part : split_score_per_tracks(read_score(input)))
-            result.append(python_score(part));
-        return result;
+        return python_scores(split_score_per_tracks(read_score(input)));
     }, "score"_a, "Return one score per track including global events.");
     m.def("_merge_scores", [](nb::iterable inputs, std::optional<std::vector<int>> offsets) {
         std::vector<Score> scores;
@@ -1070,7 +1267,7 @@ NB_MODULE(_core, m) {
             "__init__",
             [](MusicTokenizer* self, nb::object config) {
                 auto* tokenizer =
-                    new (self) PyTokenizer<REMI>(make_remi(config, std::nullopt, nb::none()));
+                    new (self) PyTokenizer<REMI>(make_tokenizer<REMI>(config, nb::none()));
                 tokenizer->initialize();
             },
             "tokenizer_config"_a = nb::none())
@@ -1398,22 +1595,40 @@ NB_MODULE(_core, m) {
                      })
         .def("tokenize_dataset", [](const MusicTokenizer& self, nb::object input,
                                      const std::filesystem::path& output, bool overwrite,
-                                     std::optional<bool> programs, int parallel_workers_size) {
-            if (parallel_workers_size != 1)
-                throw nb::value_error("Only serial dataset tokenization is currently available");
+                                     nb::object validate, std::optional<bool> programs,
+                                     bool verbose, int workers) {
             std::vector<std::filesystem::path> paths;
             if (nb::isinstance<nb::str>(input) || nb::hasattr(input, "__fspath__"))
                 paths.push_back(nb::cast<std::filesystem::path>(input));
             else
                 paths = nb::cast<std::vector<std::filesystem::path>>(input);
-            nb::gil_scoped_release release;
-            self.tokenize_dataset(paths, output, overwrite, programs);
-        }, "files_paths"_a, "out_dir"_a, "overwrite_mode"_a = true, nb::kw_only(),
-        "save_programs"_a = nb::none(), "parallel_workers_size"_a = 1,
+            TokenizationDatasetOptions options{{}, workers, read_abc};
+            if (!validate.is_none())
+                options.validation_fn = [&](const Score& score) {
+                    nb::gil_scoped_acquire acquire;
+                    return bool(nb::bool_(validate(python_score(score))));
+                };
+            if (verbose)
+                options.on_missing = [](const std::filesystem::path& path) {
+                    nb::gil_scoped_acquire acquire;
+                    if (PyErr_WarnFormat(PyExc_UserWarning, 1, "File not found: %S", nb::cast(path).ptr()) < 0)
+                        throw nb::python_error();
+                };
+            std::size_t count;
+            {
+                nb::gil_scoped_release release;
+                count = self.tokenize_dataset(paths, output, overwrite, programs, options);
+            }
+            if (verbose && !count && PyErr_WarnEx(PyExc_UserWarning, "No music file found.", 1) < 0)
+                throw nb::python_error();
+        }, "files_paths"_a, "out_dir"_a, "overwrite_mode"_a = true,
+        "validation_fn"_a = nb::none(), "save_programs"_a = nb::none(), "verbose"_a = true,
+        "parallel_workers_size"_a = std::min(32u, std::thread::hardware_concurrency() + 4),
         docs::MusicTokenizer_tokenize_dataset,
         nb::sig("def tokenize_dataset(self, files_paths: str | PathLike[str] | Sequence[str | PathLike[str]], "
-                "out_dir: str | PathLike[str], overwrite_mode: bool = True, *, save_programs: bool | None = None, "
-                "parallel_workers_size: int = 1) -> None"))
+                "out_dir: str | PathLike[str], overwrite_mode: bool = True, "
+                "validation_fn: Callable[[Score[Tick]], bool] | None = None, save_programs: bool | None = None, "
+                "verbose: bool = True, parallel_workers_size: int = ...) -> None"))
         .def("save", &MusicTokenizer::save, "out_path"_a, docs::MusicTokenizer_save)
         .def(
             "save_tokens",
@@ -1452,11 +1667,12 @@ NB_MODULE(_core, m) {
     bind_tokenizer<MIDILike>(m, "MIDILike", docs::MIDILike);
     bind_tokenizer<Structured>(m, "Structured", docs::Structured);
 
-    nb::class_<REMI, MusicTokenizer, PyTokenizer<REMI>>(m, "REMI", docs::REMI)
-        .def(
+    nb::class_<REMI, MusicTokenizer, PyTokenizer<REMI>> remi(m, "REMI", docs::REMI);
+    bind_pickle(remi);
+    remi.def(
             "__init__",
             [](REMI* self, nb::object config, std::optional<int> max_bar, nb::object params) {
-                auto* tokenizer = new (self) PyTokenizer<REMI>(make_remi(config, max_bar, params));
+                auto* tokenizer = new (self) PyTokenizer<REMI>(make_tokenizer<REMI>(config, params, max_bar));
                 tokenizer->initialize();
             },
             "tokenizer_config"_a = nb::none(), "max_bar_embedding"_a = nb::none(),

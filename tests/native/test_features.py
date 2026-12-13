@@ -36,9 +36,62 @@ from miditok.attribute_controls import (
     BarAttributeControl,
     create_random_ac_indexes,
 )
+from miditok.constants import CHORD_MAPS
+from miditok.utils import detect_chords, get_score_ticks_per_beat, is_track_empty
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+
+def test_pedal_only_track() -> None:
+    """Only a closed CC64 interval counts when testing pedals alone."""
+    track = Track(controls=[ControlChange(0, 64, 127)])
+    assert is_track_empty(track, check_pedals=True)
+    assert not is_track_empty(track, check_controls=True)
+    track.controls.append(ControlChange(120, 64, 0))
+    assert not is_track_empty(track, check_pedals=True)
+
+
+def test_chord_events() -> None:
+    """Use Symusic event lists directly and preserve the original interval tuple."""
+    track = Track(
+        notes=[
+            Note(start, 480, pitch, 80)
+            for start, pitches in [(0, (60, 64, 67)), (960, (60, 61, 62, 63))]
+            for pitch in pitches
+        ]
+    )
+    sections = get_score_ticks_per_beat(Score(tpq=480, tracks=[track]))
+    chords = detect_chords(
+        track.notes, sections, CHORD_MAPS, unknown_chords_num_notes_range=(3, 4)
+    )
+    assert chords == [Event("Chord", "C:maj", 0, None, "(0, 4, 7)")]
+    chords = detect_chords(
+        track.notes, sections, CHORD_MAPS, unknown_chords_num_notes_range=(4, 5)
+    )
+    assert chords[1] == Event("Chord", "C:ukn4", 960, None, "(0, 1, 2, 3)")
+    assert detect_chords([], sections, CHORD_MAPS) == []
+    with pytest.raises(ValueError, match="ticks per beat"):
+        detect_chords(track.notes, [[960, 480]], CHORD_MAPS)
+    with pytest.raises(ValueError, match="beat_res"):
+        detect_chords(track.notes, sections, CHORD_MAPS, beat_res=0)
+
+
+def test_chord_timing() -> None:
+    """Reject ambiguous releases and require exact onsets for short notes."""
+    notes = [
+        Note(0, 480, 60, 80),
+        Note(0, 480, 64, 80),
+        Note(0, 100, 67, 80),
+        Note(960, 240, 60, 80),
+        Note(970, 240, 64, 80),
+        Note(970, 240, 67, 80),
+        Note(1920, 240, 60, 80),
+        Note(1920, 240, 64, 80),
+        Note(1920, 240, 67, 80),
+    ]
+    (chord,) = detect_chords(notes, [[2161, 480]], CHORD_MAPS)
+    assert chord.time == 1920
 
 
 def test_musical_events() -> None:

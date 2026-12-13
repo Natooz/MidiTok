@@ -138,6 +138,27 @@ default. C++ exposes the base through a const reference. Python's
 `mmm.base_tokenizer` returns an independent snapshot. Call `mmm.add_to_vocab`
 to update MMM and its internal base together.
 
+## Score utilities
+
+`get_score_programs` returns the original program and drum flag for each
+track in order. `is_track_empty` checks notes by default. With Symusic 0.7,
+`check_controls` includes all CC64 messages and `check_pedals` checks for
+closed sustain intervals. `compute_ticks_per_bar` multiplies the integer ticks
+per beat by the numerator, so a 6/8 bar at 481 TPQ has 1,440 ticks.
+
+```cpp
+const auto& track = score.tracks.at(0);
+const auto chords = miditok::detect_chords(
+    track.notes, miditok::get_score_ticks_per_beat(score),
+    tokenizer.config().chord_maps, {.program = track.program});
+```
+
+Sort notes by onset then pitch. The detector treats the first note as root
+and checks interval patterns in declaration order. The public utility and
+tokenizers share the same onset scan. Only the public utility builds chord
+labels and interval descriptions during this scan. An omitted program is
+`std::nullopt` in C++ and `None` in Python.
+
 ## Score and dataset augmentation
 
 Use the same options for a single score and a directory of MIDI files.
@@ -188,6 +209,72 @@ files. By default it copies originals to a separate destination when given
 and writes a JSON summary in `data_augmentation_report.txt`. Python supplies
 the Symusic ABC converters. C++ hosts can provide both `read_abc` and
 `write_abc` callbacks for ABC files.
+
+## Dataset tokenization and filtering
+
+`tokenize_dataset` accepts a directory or explicit files. Preserve the relative
+tree below the directory or the deepest common parent. Scan directories in
+sorted order for MIDI and supported ABC extensions, ignoring case. Skip
+malformed files and run validation before preprocessing. Encode only IDs and
+retain stream boundaries, learned-ID flags and optional track programs.
+
+```cpp
+miditok::REMI tokenizer;
+miditok::TokenizationDatasetOptions options;
+options.validation_fn = [](const miditok::Score& score) {
+    return score.note_count() > 0;
+};
+options.parallel_workers_size = 4;
+tokenizer.tokenize_dataset({"music"}, "tokens", false, std::nullopt, options);
+```
+
+C++ uses one worker by default. Python defaults to the reported hardware
+concurrency plus four, capped at 32. Worker callbacks may run concurrently.
+Finish conflicting writes in input order. With overwrite enabled, the last
+accepted input wins. Otherwise add `_1`, `_2`, etc. to occupied names.
+Python provides the Symusic ABC reader. A C++ host can supply `read_abc`.
+
+`filter_dataset` preserves input order and passes both the score and path to
+its predicate. Deletion of malformed or rejected files requires explicit
+opt-in. Exceptions from either validation callback propagate.
+
+`merge_tracks_per_class` first filters program IDs, using −1 for drums.
+For selected General MIDI families (0–15, plus 16 for drums), retain the
+most populated tracks up to each requested limit and merge their notes,
+controls and pitch bends. Apply the destination instrument's pitch range
+after merging. Drum tracks retain the first selected kit and pitches 27–88.
+
+## Training splits
+
+Use `split_score_per_ticks` for exact cuts or `split_score_per_note_density`
+for bar-aligned cuts with an estimated token budget. Each chunk starts at
+tick zero. A note belongs to the chunk containing its onset and keeps its
+duration. An overlap repeats the shared bars in consecutive chunks.
+
+```cpp
+auto chunks = miditok::split_files_for_training(
+    {"song.mid"}, tokenizer, "chunks", 1024,
+    {.num_overlap_bars = 1, .parallel_workers_size = 2});
+auto blocks = miditok::split_seq_in_subsequences(tokenizer.encode_ids(score).at(0), 64, 512);
+```
+
+`split_files_for_training` estimates the average number of steps per note
+from up to 200 files. Supply `average_num_tokens_per_note` to skip estimation.
+Each worker filters unsupported meters, runs the optional preprocessing
+callback and splits tracks separately for multistream tokenizers. Output
+paths follow input order and preserve the relative directory tree. A hidden
+`.miditok-splits` file records the input paths and timestamps, tokenizer
+fingerprint, settings and output list. Custom preprocessing disables reuse.
+
+Python exposes these functions in `miditok.utils`. The optional
+[PyTorch datasets and collator](../docs/pytorch_data.rst) use the native
+tokenizer and token-file reader. Training files carry a zero-based
+`miditok: chunk i/last` marker. ABC inputs produce files such as
+`song.abc_0.mid` so markers survive conversion.
+
+Token subsequences use an inclusive minimum and maximum. Split on time steps
+even for variable-width rows. Each saved block keeps the original learned-ID
+flag and file metadata, with the corresponding program for independent tracks.
 
 ## Full sequences and IDs
 
@@ -315,6 +402,16 @@ that assigning `octuple.vocab[0]["PAD_None"] = 8` raises `TypeError`.
 Keep the learned vocabulary distinct. Save the base ID order, the mapping
 from base IDs to model characters and the trained model together. Rebuilding
 from a saved tokenizer must give identical IDs in both languages.
+
+### Local files and Hugging Face Hub
+
+Python's `save_pretrained(directory)` writes the native artifact to
+`tokenizer.json`. `MusicTokenizer.from_pretrained` accepts a file, directory
+or repository ID and dispatches to the built-in class named in the artifact.
+A different requested class triggers a warning. A direct Python constructor
+such as `TSD(params=remi_path)` can reuse shared settings from an untrained
+tokenizer and builds its own vocabulary. Typed C++ loaders require the
+original type. Keep Hub downloads and uploads in the optional Python client.
 
 ## Shared pipeline
 

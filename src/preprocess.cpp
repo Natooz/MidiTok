@@ -64,7 +64,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             const auto& prev = meters.back();
             if (prev.numerator == ts.numerator && prev.denominator == ts.denominator)
                 continue;
-            const auto length = std::int64_t(score.tpq()) * 4 / prev.denominator * prev.numerator;
+            const std::int64_t length = compute_ticks_per_bar(prev, score.tpq());
             const auto distance = std::max(0, ts.time - prev.time);
             ts.time = tick(prev.time + (distance + length - 1) / length * length);
             if (ts.time == prev.time)
@@ -97,7 +97,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             return quantize(time);
         // BEAT places metadata at the next bar, including beyond the last note.
         const auto& ts = meter_at(score, time);
-        const auto length = std::int64_t(beat(score, time)) * ts.numerator;
+        const std::int64_t length = compute_ticks_per_bar(ts, score.tpq());
         return tick(ts.time + (time - ts.time + length - 1) / length * length);
     };
     // Quantize global metadata before coalescing changes at identical ticks.
@@ -304,7 +304,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
         }
     }
     std::erase_if(score.tracks, [](const auto& track) {
-        return track.notes.empty() && track.controls.empty() && track.pitch_bends.empty();
+        return is_track_empty(track, true, false, true);
     });
     return score;
 }

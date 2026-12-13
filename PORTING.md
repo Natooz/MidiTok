@@ -177,8 +177,9 @@ python -m pytest tests/native
   build artifact. Both suites use that installation. Failed tests can be rerun
   without rebuilding the wheels.
 - [x] Compare the 3.x and 4.x collections with `--collect-only -q`. Both have
-  6,731 matching test IDs. The original 6,721 cases gained one REMI reference
-  test and nine cases when the key-signature test was split by tokenizer.
+  6,735 matching test IDs. The original 6,721 cases gained one REMI reference
+  test, nine cases when the key-signature test was split by tokenizer and
+  four shared score utility cases.
 - [x] Migrate the shared fixtures to Symusic 0.7, including typed event lists,
   tempo and key attributes and pedals derived from CC64. Preserve the 3.x run.
 - [x] Expose the release policy, duration conversion and default tempo to the
@@ -198,30 +199,33 @@ python -m pytest tests/native
   - [x] PerTok
 - [x] Run the applicable attribute control, sequence, training, save/load,
   utility and method tests. Include tensor inputs, legacy MidiFile conversion
-  and serial MIDI dataset tokenization with relative paths and collision handling.
+  and MIDI dataset tokenization with relative paths and collision handling.
+- [x] Check [dataset processing](tests/native/test_dataset.py) with parallel
+  validation, mixed MIDI and ABC inputs, conflicting output names, learned IDs,
+  explicit deletion, instrument limits, drum kits and pitch ranges.
+  Exercise validation, filtering and grouping in the [C++ consumer](tests/cpp/consumer.cpp).
 - [x] Run the original multitrack augmentation test against the wheel. Check
   [score transforms and dataset output](tests/native/test_augmentation.py),
   including all 128 instrument ranges, drums, signed duration offsets,
   serial and parallel output, filename collisions and Python ABC conversion.
+- [x] Run all 260 PyTorch dataset and collator cases against the wheel, including
+  parallel splitting and process-based pre-tokenization. Check [training
+  splits](tests/native/test_splitting.py), BOS/EOS placement, saved token rows,
+  ABC input and trained tokenizer state in workers.
+- [x] Run all four local [Hub cases](tests/test_hf_hub.py) and remove the last
+  expected-failure markers. Check [automatic loading](tests/native/test_hub.py)
+  for all ten tokenizer types, trained IDs and upload contents offline.
+- [x] Load untrained artifacts saved by the Python 3.14 wheel in a Python 3.10
+  build without the model engine or Hub client. Check all ten tokenizer types.
 
 ### Remaining cases
 
-[Strict expected failures](tests/conftest.py) match the specific missing
-attribute or module. A different exception, a failed assertion or an unexpected
-pass fails the job. Remove the corresponding marker as each feature lands.
-Use `-rx` to see the individual expected failures.
+With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,731
+shared cases and 104 native Python API tests. The four skips cover the live
+Hub round trip and three unsplit WordPiece cases.
 
-With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,463
-shared cases and 72 native Python API tests. Four shared cases were skipped
-because of Hub credentials and the existing unsplit WordPiece exclusion.
-The remaining 264 expected failures cover the first two items below.
-
-- [ ] Restore the PyTorch datasets and collator in Python, using native score
-  and sequence splitting through the bindings (260 cases).
-- [ ] Restore the Python Hub integration (four local cases). Run the remote
-  round trip separately with credentials.
-- [ ] Complete validation callbacks, ABC and parallel processing for dataset tokenization.
-  Move the remaining Python instrument grouping and filtering logic to C++.
+- [ ] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
+  This writes to the private `Natooz/MidiTok-tests` repository.
 - [ ] Verify all supported OS and Python combinations on CI. Keep the 3.x
   comparison on Linux with Python 3.14 during the port.
 
@@ -254,9 +258,18 @@ on the same in-memory score to isolate changes in file parsing.
   for both tokenizers and controls.
 - [x] Port [score and dataset augmentation](specs/cpp-api.md#score-and-dataset-augmentation)
   to C++ and expose all three functions in Python.
-- [ ] Port score utilities, splitting, dataset tokenization,
-  filtering and dataset helpers. Keep Hub and PyTorch integrations in
-  Python and test their calls into the native core, including multiprocessing.
+- [x] Implement [training splits](specs/cpp-api.md#training-splits) in C++.
+  Expose them in Python and restore DatasetMIDI, DatasetJSON and DataCollator
+  in the optional `pytorch` extra.
+- [x] Implement [dataset tokenization and filtering](specs/cpp-api.md#dataset-tokenization-and-filtering)
+  in C++, including validation callbacks, parallel workers and hosted ABC input.
+  Bind native `filter_dataset` and `merge_tracks_per_class` in Python.
+- [x] Expose [score utilities](specs/cpp-api.md#score-utilities) in C++ and Python.
+  Check `get_score_programs`, `is_track_empty`, `compute_ticks_per_bar` and
+  `detect_chords` with the [shared pytest cases](tests/test_utils.py) and
+  the standalone C++ consumer.
+- [x] Restore [Hub integration](docs/hf_hub.rst) in Python. Local save and
+  reload use native artifacts. Remote operations use the optional `hub` extra.
 - [x] Implement C++ and Python save/load round trips with versioned artifacts
   for all ten tokenizers, including configs, field vocabularies, trained
   models for flat tokenizers and token files.
@@ -274,7 +287,9 @@ on the same in-memory score to isolate changes in file parsing.
 - [ ] Run the original pytest scenarios against installed wheels on Linux,
   macOS and Windows, retaining Python 3.10 support. Account for all changed
   cases and skips. Exercise native consumers with each optional feature.
-- [ ] Check documentation and typed signatures across the public API.
+- [ ] Build the API documentation against the installed 4.x wheel. Both
+  `docs/conf.py` and `.readthedocs.yaml` currently select the 3.x source tree.
+  Check documentation and typed signatures across the public API.
 - [x] [Benchmark REMI](benchmarks/README.md) in MidiTok 3, the Python wheel and
   standalone C++ on identical fixtures. Report parsing, conversion, encoding,
   decoding and peak memory separately.

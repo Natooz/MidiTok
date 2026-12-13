@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from time import sleep
 from typing import TYPE_CHECKING
 
@@ -26,29 +25,26 @@ AUTO_TOKENIZER_CASES = [
 
 
 def test_push_and_load_to_hf_hub(hf_token: str) -> None:
+    """Round-trip through the test repository when credentials are available."""
     tokenizer = miditok.REMI(
         miditok.TokenizerConfig(num_velocities=62, pitch_range=(12, 44))
     )
-    num_tries = 0
-    while num_tries < MAX_NUM_TRIES_HF_PUSH:
+    for attempt in range(MAX_NUM_TRIES_HF_PUSH):
         try:
             tokenizer.push_to_hub("Natooz/MidiTok-tests", private=True, token=hf_token)
+            break
         except HfHubHTTPError as e:
             if e.response.status_code == 429:  # hourly quota exceeded
-                # We performed to many tests, we skip it to not break the HF servers 🥲
                 pytest.skip(
                     "Hugging Face hourly quota exceeded, skipping"
                     "`test_push_and_load_to_hf_hub` test."
                 )
-            elif e.response.status_code in [500, 412]:
-                num_tries += 1
-                sleep(NUM_SECONDS_RETRY)
-            else:
-                num_tries = MAX_NUM_TRIES_HF_PUSH
-
-    # No skip, we rerun it if possible
-    if num_tries == MAX_NUM_TRIES_HF_PUSH:
-        warnings.warn("Tokenizer push failed", stacklevel=2)
+            if (
+                e.response.status_code not in (500, 412)
+                or attempt == MAX_NUM_TRIES_HF_PUSH - 1
+            ):
+                raise
+            sleep(NUM_SECONDS_RETRY)
 
     tokenizer2 = miditok.REMI.from_pretrained("Natooz/MidiTok-tests", token=hf_token)
     assert tokenizer == tokenizer2

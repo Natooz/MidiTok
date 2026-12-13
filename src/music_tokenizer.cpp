@@ -1,8 +1,97 @@
+#include "instruments.h"
 #include "timing.h"
 #include <cmath>
 
 namespace miditok {
 using namespace detail;
+namespace {
+using Notes = std::span<const symusic::Note<symusic::Tick>>;
+
+/// Share the onset scan without constructing strings or debug events during encoding.
+void for_each_chord(Notes notes, const ChordMaps& maps, const ChordDetectionOptions& options,
+                    auto ticks_at, auto emit) {
+    if (options.beat_res <= 0 || options.onset_offset < 0)
+        throw std::invalid_argument("Expected positive beat_res and nonnegative onset_offset");
+    const auto limit = std::size_t(std::max(5, options.simul_notes_limit));
+    int previous = -1;
+    while (!notes.empty()) {
+        const auto& root = notes.front();
+        if (root.time == previous) {
+            notes = notes.subspan(1);
+            continue;
+        }
+        const int tpb = ticks_at(root.time);
+        const auto window = std::int64_t(tpb) * options.onset_offset / options.beat_res;
+
+        // Reject ambiguous releases before narrowing short chords to exact onsets.
+        std::size_t count = 1;
+        bool compatible = true;
+        while (count < std::min(notes.size(), limit) &&
+               std::int64_t(notes[count].time) - root.time <= window) {
+            if (std::abs(std::int64_t(notes[count].end()) - root.end()) > tpb / 2)
+                compatible = false;
+            ++count;
+        }
+        if (!compatible) {
+            notes = notes.subspan(count);
+            continue;
+        }
+        if (root.duration <= tpb / 2)
+            while (notes[count - 1].time != root.time)
+                --count;
+        auto group = notes.first(count);
+        previous = group.back().time;
+        notes = notes.subspan(count);
+        if (count < 3 || count > 5 || group.back().pitch - root.pitch > 24)
+            continue;
+
+        // Unknown sizes follow the known qualities in the tokenizer vocabulary.
+        std::size_t quality = 0;
+        for (const auto& [name, pattern] : maps) {
+            if (std::equal(pattern.begin(), pattern.end(), group.begin(), group.end(),
+                           [&](int offset, const auto& note) {
+                               return note.pitch - root.pitch == offset;
+                           }))
+                break;
+            ++quality;
+        }
+        if (quality == maps.size()) {
+            const auto& sizes = options.unknown_chords_num_notes_range;
+            if (!sizes || int(count) < sizes->first || int(count) >= sizes->second)
+                continue;
+            quality += std::size_t(std::int64_t(count) - sizes->first);
+        }
+        emit(group, quality);
+    }
+}
+} // namespace
+
+std::vector<Event> detect_chords(Notes notes, const std::vector<Range>& ticks_per_beat,
+                                const ChordMaps& chord_maps, const ChordDetectionOptions& options) {
+    auto section = ticks_per_beat.begin();
+    auto ticks_at = [&](int time) {
+        while (section != ticks_per_beat.end() && time >= section->first)
+            ++section;
+        if (section == ticks_per_beat.end() || section->second <= 0)
+            throw std::invalid_argument("Expected positive ticks per beat for every onset");
+        return section->second;
+    };
+    std::vector<Event> events;
+    for_each_chord(notes, chord_maps, options, ticks_at, [&](Notes group, std::size_t quality) {
+        const auto& root = group.front();
+        std::string label;
+        if (options.specify_root_note)
+            label = std::string(pitch_classes[root.pitch % 12]) + ":";
+        label += quality < chord_maps.size() ? chord_maps[quality].first
+                                            : "ukn" + std::to_string(group.size());
+        std::string intervals = "(0";
+        for (const auto& note : group.subspan(1))
+            intervals += ", " + std::to_string(note.pitch - root.pitch);
+        events.push_back({"Chord", std::move(label), root.time, options.program, intervals + ")"});
+    });
+    return events;
+}
+
 Events MusicTokenizer::create_global_events(const Score& score) const {
     Events events;
     if (settings.use_time_signatures)
@@ -59,58 +148,18 @@ Events MusicTokenizer::create_track_events(const Score& score, std::size_t index
                 emit(cc_ids.at(cc.number) + nearest(it->second, cc.value), cc.time);
         }
 
-    // Chords use the first note as root and require similar release times.
     if (c.use_chords && !track.is_drum) {
-        int previous = -1;
-        for (std::size_t i = 0; i < notes.size();) {
-            const auto& root = notes[i];
-            if (root.time == previous) {
-                ++i;
-                continue;
-            }
-            const int tpb =
-                performance && score.time_signatures.empty() ? division : beat(score, root.time);
-            const int window = tpb / c.beat_res.begin()->second;
-            auto stop = i + 1;
-            bool compatible = true;
-            while (stop < notes.size() && stop < i + 10 && notes[stop].time - root.time <= window) {
-                if (std::abs(notes[stop].end() - root.end()) > tpb / 2)
-                    compatible = false;
-                ++stop;
-            }
-            if (!compatible) {
-                i = stop;
-                continue;
-            }
-            if (root.duration <= tpb / 2)
-                while (notes[stop - 1].time != root.time)
-                    --stop;
-            const int count = int(stop - i);
-            if (count >= 3 && count <= 5 && notes[stop - 1].pitch - root.pitch <= 24) {
-                std::size_t quality = 0;
-                for (auto& [name, pattern] : c.chord_maps) {
-                    if (std::equal(pattern.begin(), pattern.end(), notes.begin() + i,
-                                   notes.begin() + stop, [&](int offset, const auto& note) {
-                                       return note.pitch - root.pitch == offset;
-                                   }))
-                        break;
-                    ++quality;
-                }
-                bool known = quality < c.chord_maps.size();
-                if (!known && c.chord_unknown && count >= c.chord_unknown->first &&
-                    count < c.chord_unknown->second) {
-                    quality += count - c.chord_unknown->first;
-                    known = true;
-                }
-                if (known)
-                    emit(chord + TokenId(c.chord_tokens_with_root_note
-                                             ? quality * 12 + root.pitch % 12
-                                             : quality),
-                         root.time);
-            }
-            previous = notes[stop - 1].time;
-            i = stop;
-        }
+        const ChordDetectionOptions options{.beat_res = c.beat_res.begin()->second,
+                                            .unknown_chords_num_notes_range = c.chord_unknown};
+        auto ticks_at = [&](int time) {
+            return performance && score.time_signatures.empty() ? division : beat(score, time);
+        };
+        for_each_chord(notes, c.chord_maps, options, ticks_at, [&](auto group, auto quality) {
+            const auto& root = group.front();
+            if (c.chord_tokens_with_root_note)
+                quality = quality * 12 + root.pitch % 12;
+            emit(chord + TokenId(quality), root.time);
+        });
     }
     int last_time = -1, onset_pitch = 0, last_pitch = 0;
     for (const auto& note : notes) {
@@ -202,7 +251,7 @@ TokenEvent MusicTokenizer::from_event(const Event& event) const {
         while (label.back() == '0' && label[label.size() - 2] != '.')
             label.pop_back();
     }
-    return {event_id(label), event.time, event.program,
+    return {event_id(label), event.time, event.program.value_or(0),
             std::holds_alternative<int>(event.desc) ? std::get<int>(event.desc) : 0};
 }
 void MusicTokenizer::complete_sequence(TokSequence& stream) const {

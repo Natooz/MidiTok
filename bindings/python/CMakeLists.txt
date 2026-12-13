@@ -15,15 +15,17 @@ add_custom_command(OUTPUT docstrings.h
     VERBATIM
 )
 nanobind_add_module(_core NB_DOMAIN miditok bindings.cpp docstrings.h)
-target_include_directories(_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(_core PRIVATE miditok::miditok)
 install(TARGETS _core LIBRARY DESTINATION miditok)
 # Give stubgen a regular package so a previous installation cannot shadow this build.
 install(FILES miditok/midi_tokenizer.py miditok/utils.py miditok/__init__.py miditok/attribute_controls.py
-    miditok/data_augmentation.py
+    miditok/data_augmentation.py miditok/_hub.py
     "${PROJECT_SOURCE_DIR}/src/miditok/tokenizer_training_iterator.py" "${PROJECT_SOURCE_DIR}/src/miditok/sequence.py"
     "${PROJECT_SOURCE_DIR}/src/miditok/classes.py" "${PROJECT_SOURCE_DIR}/src/miditok/constants.py"
     DESTINATION miditok)
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/src/miditok/pytorch_data"
+    DESTINATION miditok FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
 nanobind_add_stub(miditok_stubs INSTALL_TIME INCLUDE_PRIVATE MODULE miditok._core
     OUTPUT miditok/_core.pyi MARKER_FILE miditok/py.typed PYTHON_PATH "."
     PATTERN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/core_stubgen.pattern")

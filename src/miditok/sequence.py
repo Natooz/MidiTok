@@ -24,7 +24,7 @@ class Event:
     type_: str
     value: str | int
     time: int = -1
-    program: int = 0
+    program: int | None = 0
     desc: str | int = 0
 
     def __str__(self) -> str:

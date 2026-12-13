@@ -12,7 +12,23 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from symusic import Score
+
     from . import MusicTokenizer
+
+
+def _read_training_score(path: Path) -> Score | None:
+    """Load MIDI or ABC for training, skipping unreadable files."""
+    from symusic import Score
+
+    try:
+        if not hasattr(Score, "read_midi"):
+            return Score(path)
+        if str(path).lower().endswith(".abc"):
+            return Score.read_abc(path)
+        return Score.read_midi(path)
+    except SCORE_LOADING_EXCEPTION:
+        return None
 
 
 class TokTrainingIterator:
@@ -57,19 +73,8 @@ class TokTrainingIterator:
         :param path: path to the file to load.
         :return: the byte representation of the file.
         """
-        from symusic import Score
-
-        # Load and tokenize file
-        try:
-            if hasattr(Score, "read_midi"):
-                score = (
-                    Score.read_abc(path)
-                    if str(path).lower().endswith(".abc")
-                    else Score.read_midi(path)
-                )
-            else:
-                score = Score(path)
-        except SCORE_LOADING_EXCEPTION:
+        score = _read_training_score(path)
+        if score is None:
             return []
 
         # Preprocess first to already have the appropriate tracks idx in case of deletes

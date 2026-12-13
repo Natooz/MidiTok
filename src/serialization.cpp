@@ -1,3 +1,5 @@
+#include "dataset.h"
+#include <algorithm>
 #include <fstream>
 #include <miditok/miditok.h>
 #include <nlohmann/json.hpp>
@@ -7,13 +9,13 @@ namespace miditok {
 using Json = nlohmann::ordered_json;
 namespace {
 constexpr int version = 1;
-void write(const std::filesystem::path& path, const Json& data) {
+void write(const std::filesystem::path& path, const std::string& data) {
     if (path.has_parent_path())
         std::filesystem::create_directories(path.parent_path());
     std::ofstream out;
     out.exceptions(std::ios::badbit | std::ios::failbit);
     out.open(path);
-    out << data.dump(2);
+    out << data;
 }
 Json read(const std::filesystem::path& path, const char* type) {
     std::ifstream in(path);
@@ -90,7 +92,7 @@ TokenizerConfig TokenizerConfig::from_json(const std::string& data) {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PerTok::Options, ticks_per_quarter, use_microtiming,
                                    max_microtiming_shift, num_microtiming_bins, use_position_toks)
 
-void MusicTokenizer::save(const std::filesystem::path& path) const {
+std::string MusicTokenizer::to_json() const {
     Json options = Json::object();
     const auto* mmm = dynamic_cast<const MMM*>(this);
     const auto* tokenizer = mmm ? &mmm->base_tokenizer() : this;
@@ -122,13 +124,16 @@ void MusicTokenizer::save(const std::filesystem::path& path) const {
             ordered.push_back(std::move(column));
         }
     }
-    write(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path,
-          {{"version", version},
-           {"type", name()},
-           {"config", Json::parse(settings.to_json())},
-           {"options", options},
-           {"vocabulary", std::move(ordered)},
-           {"model", model_json.empty() ? Json(nullptr) : Json::parse(model_json)}});
+    return Json{{"version", version},
+                {"type", name()},
+                {"config", Json::parse(settings.to_json())},
+                {"options", options},
+                {"vocabulary", std::move(ordered)},
+                {"model", model_json.empty() ? Json(nullptr) : Json::parse(model_json)}}
+        .dump(2);
+}
+void MusicTokenizer::save(const std::filesystem::path& path) const {
+    write(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, to_json());
 }
 namespace {
 REMI::Options remi_options(const Json& options) {
@@ -254,58 +259,63 @@ void MusicTokenizer::restore(const std::vector<std::string>& saved_labels,
     if (model != "null")
         load_model(model);
 }
-void MusicTokenizer::tokenize_dataset(const std::vector<std::filesystem::path>& files,
-                                      const std::filesystem::path& out_dir, bool overwrite,
-                                      std::optional<bool> save_programs) const {
+std::size_t MusicTokenizer::tokenize_dataset(const std::vector<std::filesystem::path>& files,
+                                              const std::filesystem::path& out_dir, bool overwrite,
+                                              std::optional<bool> save_programs,
+                                              const TokenizationDatasetOptions& options) const {
     namespace fs = std::filesystem;
+    fs::create_directories(out_dir);
     if (files.empty())
-        return;
+        return 0;
     auto root = fs::absolute(files.front()).lexically_normal();
     std::vector<fs::path> paths;
     if (files.size() == 1 && fs::is_directory(root)) {
-        for (const auto& entry : fs::recursive_directory_iterator(root)) {
-            const auto ext = entry.path().extension();
-            if (entry.is_regular_file() &&
-                (ext == ".mid" || ext == ".midi" || ext == ".MID" || ext == ".MIDI"))
-                paths.push_back(entry.path());
-        }
+        paths = detail::music_files(root, options.read_abc != nullptr);
+        std::sort(paths.begin(), paths.end());
     } else {
-        // Preserve the full relative tree below the common parent of explicit inputs.
-        root = root.parent_path();
-        for (const auto& file : files) {
-            auto& path = paths.emplace_back(fs::absolute(file).lexically_normal());
-            if (path.root_path() != root.root_path())
-                throw std::invalid_argument("Dataset paths must share a root");
-            while (*path.lexically_relative(root).begin() == "..")
-                root = root.parent_path();
-        }
+        paths = files;
+        root = detail::common_root(paths);
     }
 
-    for (const auto& file : paths) {
-        Score score;
-        try {
-            score = Score::read_midi(file);
-        } catch (const symusic::ParseError&) {
-            continue;
+    auto tokenize = [&](const fs::path& file, const fs::path& output) {
+        if (!fs::is_regular_file(file)) {
+            if (options.on_missing)
+                options.on_missing(file);
+            return;
         }
-        auto output = out_dir / file.lexically_relative(root);
-        output.replace_extension(".json");
-        if (!overwrite) {
-            for (int i = 1; fs::exists(output); ++i) {
-                auto name = file.stem();
-                name += "_" + std::to_string(i) + ".json";
+        auto score = detail::read_music(file, options.read_abc);
+        if (!score || (options.validation_fn && !options.validation_fn(*score)))
+            return;
+        Json metadata = Json::object();
+        if (save_programs.value_or(!settings.use_programs))
+            metadata["programs"] = get_score_programs(*score);
+        save_tokens(encode_ids(*score), output, metadata.dump());
+    };
+
+    // Finish conflicting writes in input order. A rejected score must not consume
+    // a name that the next file (e.g. song.mid after song.abc) can still use.
+    std::size_t start = 0;
+    while (start < paths.size()) {
+        std::vector<fs::path> outputs;
+        std::set<fs::path> pending;
+        for (auto i = start; i < paths.size(); ++i) {
+            auto output = out_dir / paths[i].lexically_relative(root);
+            output.replace_extension(".json");
+            for (int suffix = 1; !overwrite && fs::exists(output); ++suffix) {
+                auto name = paths[i].stem();
+                name += "_" + std::to_string(suffix) + ".json";
                 output.replace_filename(name);
             }
+            if (!pending.insert(detail::lower_ascii(output)).second)
+                break;
+            outputs.push_back(std::move(output));
         }
-        Json metadata = Json::object();
-        if (save_programs.value_or(!settings.use_programs)) {
-            Programs programs;
-            for (const auto& track : score.tracks)
-                programs.emplace_back(track.program, track.is_drum);
-            metadata["programs"] = programs;
-        }
-        save_tokens(encode(score), output, metadata.dump());
+        detail::for_each_file(outputs.size(), options.parallel_workers_size, [&](std::size_t i) {
+            tokenize(paths[start + i], outputs[i]);
+        });
+        start += outputs.size();
     }
+    return paths.size();
 }
 
 void MusicTokenizer::save_tokens(const std::vector<TokSequence>& streams,
@@ -320,10 +330,10 @@ void MusicTokenizer::save_tokens(const std::vector<TokSequence>& streams,
     data["type"] = "tokens";
     data["version"] = version;
     data["streams"] = std::move(rows);
-    write(path, data);
+    write(path, data.dump(2));
 }
-std::vector<TokSequence> MusicTokenizer::load_tokens(const std::filesystem::path& path) {
-    auto data = read(path, "tokens");
+namespace {
+std::vector<TokSequence> read_streams(const Json& data) {
     std::vector<TokSequence> streams;
     for (const auto& row : data.at("streams")) {
         auto& stream = streams.emplace_back();
@@ -333,5 +343,40 @@ std::vector<TokSequence> MusicTokenizer::load_tokens(const std::filesystem::path
         stream.are_ids_encoded = row.at("are_ids_encoded").get<bool>();
     }
     return streams;
+}
+} // namespace
+
+std::vector<TokSequence> MusicTokenizer::load_tokens(const std::filesystem::path& path) {
+    return read_streams(read(path, "tokens"));
+}
+
+void split_tokens_files_to_subsequences(const std::vector<std::filesystem::path>& files,
+                                        const std::filesystem::path& out_dir, int minimum,
+                                        int maximum, bool one_token_stream) {
+    if (files.empty())
+        return;
+    auto paths = files;
+    const auto root = detail::common_root(paths);
+    for (const auto& path : paths) {
+        auto metadata = read(path, "tokens");
+        auto streams = read_streams(metadata);
+        if (one_token_stream && streams.size() > 1)
+            throw std::invalid_argument("For multiple streams set one_token_stream=False");
+        metadata.erase("streams");
+        const auto output = out_dir / path.lexically_relative(root);
+        std::size_t index = 0;
+        for (std::size_t i = 0; i < streams.size(); ++i) {
+            auto info = metadata;
+            if (streams.size() > 1 && metadata.contains("programs") &&
+                metadata["programs"].size() == streams.size())
+                info["programs"] = Json::array({metadata["programs"][i]});
+            auto details = info.dump();
+            for (auto& part : split_seq_in_subsequences(streams[i], minimum, maximum)) {
+                auto target = output;
+                target += "_" + std::to_string(index++) + ".json";
+                MusicTokenizer::save_tokens({part}, target, details);
+            }
+        }
+    }
 }
 } // namespace miditok

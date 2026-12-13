@@ -3,6 +3,11 @@ project(miditok VERSION 4.0.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 option(MIDITOK_BUILD_PYTHON "Build the Python package" OFF)
+if(MIDITOK_BUILD_PYTHON)
+    # Keep the wheel's statically linked Symusic symbols local. On macOS an
+    # earlier import of symusic can otherwise change which ParseError is thrown.
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+endif()
 if(NOT TARGET symusic::symusic)
     find_package(symusic 0.7 CONFIG QUIET)
 endif()
@@ -37,7 +42,7 @@ endif()
 add_library(miditok STATIC src/music_tokenizer.cpp src/preprocess.cpp src/utils.cpp src/vocabulary.cpp
     src/remi.cpp src/beat.cpp src/mmm.cpp src/pertok.cpp src/time_shift.cpp src/compound.cpp
     src/compound_decode.cpp src/decode.cpp src/validation.cpp src/attributes.cpp
-    src/serialization.cpp src/model.cpp src/augmentation.cpp)
+    src/serialization.cpp src/model.cpp src/augmentation.cpp src/split.cpp)
 target_include_directories(miditok PRIVATE "${NLOHMANN_JSON_INCLUDE_DIR}")
 add_library(miditok::miditok ALIAS miditok)
 target_compile_features(miditok PUBLIC cxx_std_20)
