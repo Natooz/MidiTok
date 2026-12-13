@@ -59,6 +59,21 @@ void check_score(const Score& actual, const Score& expected) {
     }
 }
 
+/// Pack scalar, fixed-width or ragged fixture steps exactly as supplied.
+TokSequence read_stream(const Json& steps, std::size_t width, bool learned = false) {
+    TokSequence stream{.are_ids_encoded = learned, .width = width};
+    if (!width)
+        stream.row_offsets.push_back(0);
+    for (const auto& step : steps) {
+        // JSON iteration yields one ID for a scalar and every field for a row.
+        for (const auto& id : step)
+            stream.ids.push_back(id.get<TokenId>());
+        if (!width)
+            stream.row_offsets.push_back(stream.ids.size());
+    }
+    return stream;
+}
+
 /// Check both encoders against explicit steps and decode the fixture IDs independently.
 void check_streams(const MusicTokenizer& tokenizer, const Score& score, const Json& ids,
                    const Score& decoded, bool learned) {
@@ -69,22 +84,14 @@ void check_streams(const MusicTokenizer& tokenizer, const Score& score, const Js
     std::vector<TokSequence> reference;
     for (std::size_t i = 0; i < ids.size(); ++i) {
         const auto path = "stream/" + std::to_string(i);
-        auto& stream = reference.emplace_back();
-        stream.are_ids_encoded = learned;
-        stream.width = tokenizer.row_width();
-        if (!stream.width)
-            stream.row_offsets.push_back(0);
         const auto& steps = ids.at(i);
+        const auto& stream =
+            reference.emplace_back(read_stream(steps, tokenizer.row_width(), learned));
         if (full[i].are_ids_encoded != learned || fast[i].are_ids_encoded != learned)
             throw std::runtime_error(path + " model flag");
         for (std::size_t j = 0; j < steps.size(); ++j) {
-            // JSON iteration yields one ID for a scalar and every field for a row.
             const auto& row = steps.at(j);
-            for (const auto& id : row)
-                stream.ids.push_back(id.get<TokenId>());
-            if (!stream.width)
-                stream.row_offsets.push_back(stream.ids.size());
-            const auto expected = std::span(stream.ids).last(row.size());
+            const auto expected = stream.row(j);
             auto check_step = [&](const TokSequence& output, const char* method) {
                 if (j >= output.size() || !std::ranges::equal(output.row(j), expected))
                     throw std::runtime_error(method + path + "/step/" + std::to_string(j) +
@@ -123,11 +130,30 @@ void verify(const MusicTokenizer& tokenizer, const Score& score, const Json& tes
     check_streams(tokenizer, score, expected.at("ids"), decoded, false);
     if (test.contains("model"))
         check_streams(tokenizer, score, test.at("learned_ids"), decoded, true);
-    if (test.contains("invalid")) {
-        const auto& invalid = test.at("invalid");
-        TokSequence stream{.ids = invalid.at("ids").get<std::vector<TokenId>>()};
-        if (tokenizer.tokens_errors(stream) != invalid.at("error_rate").get<double>())
-            throw std::runtime_error("Malformed stream error rate");
+    if (!test.contains("invalid"))
+        return;
+    for (const auto& sample : test.at("invalid")) {
+        const auto name = sample.at("case").get<std::string>();
+        const auto stream = read_stream(sample.at("ids"), tokenizer.row_width());
+        if (tokenizer.tokens_errors(stream) != sample.at("errors").get<double>() / stream.size())
+            throw std::runtime_error(name + " error rate");
+
+        // A truncated MuMIDI row has no complete layout to decode.
+        if (sample.at("notes").is_null()) {
+            try {
+                tokenizer.decode({stream});
+            } catch (const std::invalid_argument&) {
+                continue;
+            }
+            throw std::runtime_error(name + " expected invalid_argument");
+        }
+        const auto output = tokenizer.decode({stream});
+        Json notes = Json::array();
+        for (const auto& track : output.tracks)
+            for (const auto& note : track.notes)
+                notes.push_back({note.pitch, note.time, note.duration});
+        if (notes != sample.at("notes"))
+            throw std::runtime_error(name + " decoded " + notes.dump());
     }
 }
 

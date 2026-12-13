@@ -139,7 +139,10 @@ python -m pytest tests/native/test_shared_cases.py -k beat_repeated_program
   against the wheel. The base build runs 11 cases. Model-enabled builds run
   all 14 cases.
 - [x] Cover all ten tokenizers, including variable-width MuMIDI rows,
-  signed PerTok offsets, multiple TSD streams and a malformed REMI stream.
+  signed PerTok offsets, multiple TSD streams and 36 malformed or partial
+  streams. Each `invalid` entry specifies the expected number of errors and
+  the surviving notes as `[pitch, time, duration]`. A null note list means
+  decoding must reject the input with a width error.
 
 To add a case, use paths relative to the manifest. Supply a MIDI path or
 [score events](tests/tokenizer_parity.py), shared config overrides and any
@@ -257,7 +260,7 @@ python -m pytest tests/native
 ### Remaining cases
 
 With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,731
-compatibility cases and 126 native Python API tests. The four skips cover
+compatibility cases and 130 native Python API tests. The four skips cover
 the live Hub round trip and three unsplit WordPiece cases.
 
 - [ ] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
@@ -276,7 +279,11 @@ on the same in-memory score to isolate changes in file parsing.
 - [x] Match the original base REMI MIDI matrix, including multitrack and
   program changes. Run the existing controller and meter-change tests.
 - [x] Limit token error checks to musical data and compound row structure.
-- [ ] Compare malformed timing, note and compound row cases against 3.x.
+- [x] Compare [malformed timing, note and compound row cases](#malformed-streams)
+  against 3.x in all ten tokenizers.
+- [x] Run the standalone base tests with AddressSanitizer and UndefinedBehaviorSanitizer.
+  Compile Symusic, MidiTok and the consumer with the same instrumentation.
+  The Linux 3.10 job sets these flags for the standalone build only.
 - [x] Check decoded track names against all 128 General MIDI programs and
   include names in shared score comparisons. Always use `Drums` for percussion,
   including when 3.x incorrectly named the drum track after program zero.
@@ -321,6 +328,29 @@ on the same in-memory score to isolate changes in file parsing.
 - [x] Add optional C++ ABC file conversion through the Symusic companion tools'
   framed pipe protocol. Use `symusic[abc]` in Python. Test both routes and
   converter failures.
+
+### Malformed streams
+
+The 36 shared cases check validation and decoding independently, before and
+after reloading each tokenizer. We ran the same token labels through 3.x.
+Both results matched in 27 cases. The other nine differences are deliberate.
+
+| Cases | MidiTok 4 behavior |
+| --- | --- |
+| REMI adjacent pitches | Adjacency alone contributes no error. Duplicate detection remains configurable. |
+| MIDILike release at onset | Count one error for a zero-length note. Preserve the decoded note as in 3.x. |
+| MMM empty track | Return zero errors and no notes. |
+| CPWord empty metric, missing duration, missing program, backward position | Count one error for each malformed row. |
+| Octuple padding | Count the row as invalid and skip it during decoding. |
+| MuMIDI truncated note | Count one error and raise a width error on decode. |
+
+For local sanitizer runs, add the following argument to **both** Release
+configuration commands in [Standalone C++](#standalone-c) with Clang or GCC.
+Use a clean build directory and build Symusic from source in that build.
+
+```sh
+-DCMAKE_CXX_FLAGS_RELEASE="-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+```
 
 ### Training memory
 

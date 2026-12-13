@@ -489,6 +489,11 @@ class MusicTokenizer {
     };
     virtual TokenId add(std::string label, Kind kind, int value = 0, int extra = 0);
     void add_note_tokens(bool include_durations = true);
+    struct PitchState {
+        int onset = -128, last = -128;
+    };
+    /// Resolve a pitch for one program. Invalid intervals return -1 and preserve both anchors.
+    int resolve_pitch(Kind kind, int value, PitchState& state) const;
     /// Maximum MIDILike note length in the current meter, or INT32_MAX if uncapped.
     int max_note_ticks(int ticks_per_beat) const;
     void add_time_shift_tokens(bool include_zero);
@@ -533,6 +538,12 @@ class MusicTokenizer {
     }
     /// Resolve a row of field-local IDs back to native event types and values.
     Token field_token(std::span<const TokenId> row, std::size_t field) const;
+    /// Only MuMIDI omits the velocity and duration columns on non-note rows.
+    std::size_t compound_width(Kind kind) const {
+        return variable_width && kind != Kind::Pitch && kind != Kind::Drum
+                   ? 3 + settings.use_tempos
+                   : fields.size();
+    }
     /// Finalize a stream of compound events using the selected vocabulary per column.
     void pack_rows(TokSequence& stream, const Events& events, bool ids_only) const;
 

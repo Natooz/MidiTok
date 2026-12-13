@@ -89,9 +89,18 @@ def test_shared_case(name: str, tmp_path: Path) -> None:
             )
             assert_matches(score_data(decoded), expected["decoded"], "decoded")
 
-        if "invalid" in case:
-            invalid = case["invalid"]
-            assert (
-                current.tokens_errors(miditok.TokSequence(ids=invalid["ids"]))
-                == invalid["error_rate"]
-            )
+        for sample in case.get("invalid", []):
+            stream = miditok.TokSequence(ids=sample["ids"])
+            rate = sample["errors"] / len(sample["ids"])
+            assert current.tokens_errors(stream) == rate, sample["case"]
+            if sample["notes"] is None:
+                with pytest.raises(ValueError, match="width"):
+                    current.decode(stream)
+                continue
+            decoded = current.decode(stream)
+            notes = [
+                [note.pitch, note.time, note.duration]
+                for track in decoded.tracks
+                for note in track.notes
+            ]
+            assert notes == sample["notes"], sample["case"]

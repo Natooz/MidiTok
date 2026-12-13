@@ -251,6 +251,21 @@ int main(int argc, char** argv) {
     const auto variable = mumidi.encode_ids(triad).at(0);
     if (variable.row(0).size() != 3 || variable.row(3).size() != 5)
         throw std::runtime_error("MuMIDI variable row width");
+    // Native callers can supply offsets that a nested Python list cannot represent.
+    auto malformed = variable;
+    for (const auto end : {std::size_t{0}, variable.ids.size() + 1}) {
+        malformed.row_offsets[1] = end;
+        try {
+            mumidi.tokens_errors(malformed);
+            throw std::runtime_error("Validation accepted invalid row offsets");
+        } catch (const std::invalid_argument&) {
+        }
+        try {
+            mumidi.decode({malformed});
+            throw std::runtime_error("Decoding accepted invalid row offsets");
+        } catch (const std::invalid_argument&) {
+        }
+    }
     const auto rows = miditok::split_seq_in_subsequences(variable, 1, 3);
     if (rows.size() < 2 || rows[1].row(0).size() != 5 ||
         !std::ranges::equal(rows[1].row(0), variable.row(3)))

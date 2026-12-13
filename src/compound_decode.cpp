@@ -37,10 +37,13 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
         }
         for (std::size_t i = 0; i < seq.size(); ++i) {
             const auto row = seq.row(i);
-            if (row.size() > fields.size() || row.size() < 3)
-                throw std::invalid_argument("Unexpected compound row length");
             auto get = [&](std::size_t field) { return field_token(row, field); };
             auto first = get(0);
+            // Padding can occupy a full row, even in a ragged MuMIDI batch.
+            if (first.kind == Kind::Other)
+                continue;
+            if (row.size() != compound_width(first.kind))
+                throw std::invalid_argument("Unexpected compound row width");
             const bool note = cp ? global_id(0, row[0]) == family + 1
                                  : first.kind == Kind::Pitch || first.kind == Kind::Drum;
             auto metric = cp ? get(1) : first;
@@ -162,8 +165,7 @@ double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
         const auto first = get(0);
         const bool note = cp ? global_id(0, row[0]) == family + 1
                              : first.kind == Kind::Pitch || first.kind == Kind::Drum;
-        const auto width = variable_width && !note ? 3 + settings.use_tempos : fields.size();
-        bool invalid = row.size() != width;
+        bool invalid = row.size() != compound_width(first.kind);
         for (std::size_t j = 0; j < row.size() && !invalid; ++j)
             invalid =
                 row[j] < settings.special_tokens.size() || row[j] >= fields[j].global_ids.size();
@@ -177,8 +179,11 @@ double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
         const auto event = get(main);
         if (format == Format::Octuple) {
             const int bar_id = get(2).value, pos = get(1).value;
-            invalid =
-                !note || bar_id < previous_bar || (bar_id == previous_bar && pos < previous_pos);
+            // A backward step cannot reset the last valid position.
+            if (!note || bar_id < previous_bar || (bar_id == previous_bar && pos < previous_pos)) {
+                ++errors;
+                continue;
+            }
             if (previous_bar != bar_id || previous_pos != pos)
                 pitches.clear();
             previous_bar = bar_id;
@@ -201,13 +206,17 @@ double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
                 invalid |= get(1).value != previous_bar || get(2).value != previous_pos;
         }
         if (note) {
-            if (settings.use_programs && !variable_width)
-                program = get(field_indices.at("Program")).value;
+            if (settings.use_programs && !variable_width) {
+                const auto instrument = get(field_indices.at("Program"));
+                invalid |= instrument.kind != Kind::Program;
+                program = instrument.value;
+            }
             if (settings.use_velocities)
                 invalid |= get(field_indices.at("Velocity")).kind != Kind::Velocity;
             if (!settings.use_note_duration_programs.empty())
                 invalid |= get(field_indices.at("Duration")).kind != Kind::Duration;
-            if (settings.remove_duplicated_notes && !pitches.emplace(program, event.value).second)
+            if (!invalid && settings.remove_duplicated_notes &&
+                !pitches.emplace(program, event.value).second)
                 invalid = true;
         }
         errors += invalid;

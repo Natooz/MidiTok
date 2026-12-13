@@ -183,3 +183,15 @@ def test_installed_api() -> None:
         assert description
         assert description in stub
         assert description in pydoc.render_doc(obj)
+
+
+def test_empty_arrays_and_invalid_ids() -> None:
+    """Return one rate per stream and reject IDs outside the base alphabet."""
+    tokenizer = REMI()
+    empty = np.empty(0, dtype=np.uint32)
+    assert tokenizer.tokens_errors(empty) == 0
+    assert tokenizer.tokens_errors([empty]) == [0]
+    with pytest.raises(IndexError):
+        tokenizer.decode(TokSequence(ids=[2**32 - 1]))
+    with pytest.raises(ValueError, match="alphabet"):
+        tokenizer._ids_to_bytes([2**32 - 1])

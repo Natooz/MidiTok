@@ -201,7 +201,8 @@ Score BEAT::tokens_to_score(const std::vector<TokSequence>& streams, const Progr
             case Kind::Pitch:
             case Kind::Drum: {
                 int current = kind == Kind::Drum || !previous ? value : *previous - value;
-                previous = current;
+                // Repeated descending intervals can stay below zero until the next beat.
+                previous = std::max(-1, current);
                 if (current < 0 || current > 127 || score.tracks.empty() || time < 0 ||
                     i + 1 >= ids.size() || tokens.at(ids[i + 1]).kind != Kind::Pattern)
                     break;
@@ -253,7 +254,7 @@ std::size_t BEAT::count_errors(std::span<const TokenId> ids) const {
             const auto current = relative ? *previous_pitch - value : value;
             if (current < 0 || current > 127 || (relative && value == 0))
                 ++errors;
-            previous_pitch = current;
+            previous_pitch = std::max(-1, current);
         }
     }
     return errors;

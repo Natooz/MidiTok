@@ -494,6 +494,18 @@ token types alone never count as errors. In REMI, two consecutive
 `Pitch_60` tokens count as a duplicate only when `remove_duplicated_notes`
 is enabled.
 
+A partial flat note at the end of a generated stream can be skipped during
+decoding without a validation error. An interval needs an in-range pitch
+anchor for its program. MIDILike pairs overlapping attacks with releases in
+arrival order. An unreleased attack that was already counted as a duplicate
+contributes only one error. A release at the onset tick counts as one error.
+
+Compound rows contribute at most one error each. Octuple compares backward
+steps with the last valid position. MuMIDI requires the full note width for
+pitch rows and the shorter metric width for bar, position and program rows.
+See the [shared malformed cases](../PORTING.md#malformed-streams) for the
+expected notes and exceptions.
+
 ### Extensions
 
 Allow subclasses of `MusicTokenizer` and every built-in in C++ and Python.

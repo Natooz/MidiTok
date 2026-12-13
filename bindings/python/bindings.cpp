@@ -304,8 +304,12 @@ Streams read_streams(const MusicTokenizer& tokenizer, nb::object tokens, bool ti
                     if (nb::isinstance<nb::str>(value) || nb::hasattr(value, "type_"))
                         stream.ids.push_back(
                             tokenizer.token_to_id(nb::cast<std::string>(nb::str(value)), col));
-                    else
-                        stream.ids.push_back(nb::cast<TokenId>(value));
+                    else {
+                        TokenId id;
+                        if (!nb::try_cast(value, id))
+                            throw nb::type_error("Expected unsigned IDs or token labels in each row");
+                        stream.ids.push_back(id);
+                    }
                     ++col;
                 }
                 if (!width)
@@ -353,8 +357,11 @@ nb::object decode(const MusicTokenizer& tokenizer, nb::object tokens,
 }
 nb::object byte_values(const std::vector<TokenId>& ids, bool join) {
     nb::list result;
-    for (auto id : ids)
+    for (auto id : ids) {
+        if (id > 0x10ffff - 33 || (id + 33 >= 0xd800 && id + 33 <= 0xdfff))
+            throw nb::value_error("Base ID outside the model alphabet");
         result.append(nb::steal<nb::object>(PyUnicode_FromOrdinal(int(id) + 33)));
+    }
     if (join)
         return nb::str("").attr("join")(result);
     return result;
@@ -1538,7 +1545,10 @@ NB_MODULE(_core, m) {
                     return errors;
                 if (streams.size() == 1 &&
                     (self.one_token_stream() || nb::hasattr(tokens, "ids") ||
-                     nb::isinstance<nb::str>(tokens[0]) || nb::isinstance<nb::int_>(tokens[0])))
+                     (nb::hasattr(tokens, "ndim") &&
+                      nb::cast<int>(tokens.attr("ndim")) == (self.row_width() == 1 ? 1 : 2)) ||
+                     (nb::len(tokens) && (nb::isinstance<nb::str>(tokens[0]) ||
+                                          nb::isinstance<nb::int_>(tokens[0])))))
                     return errors[0];
                 return errors;
             },
