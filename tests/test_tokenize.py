@@ -640,8 +640,8 @@ def test_beat_tokenizer_patterns(
         Note(1920, 480, 64, 80),
     ]
     assert list(decoded.tracks[0].notes) == expected_notes
-    assert "Step" not in tokenizer.tokens_types_graph
-    assert "Duration" not in tokenizer.tokens_types_graph
+    assert not tokenizer.token_ids_of_type("Step")
+    assert not tokenizer.token_ids_of_type("Duration")
     assert len(tokenizer.token_ids_of_type("Pattern")) == 81
     assert tokenizer.preprocess_score(score) == tokenizer.preprocess_score(
         tokenizer.preprocess_score(score)

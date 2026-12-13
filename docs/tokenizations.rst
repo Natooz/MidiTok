@@ -187,8 +187,7 @@ You can easily create your own tokenizer and benefit from the MidiTok framework.
 
 * :py:func:`miditok.MusicTokenizer._add_time_events` to create time events from global and track events;
 * :py:func:`miditok.MusicTokenizer._tokens_to_score` to decode tokens into a ``Score`` object;
-* :py:func:`miditok.MusicTokenizer._create_vocabulary` to create the tokenizer's vocabulary;
-* :py:func:`miditok.MusicTokenizer._create_token_types_graph` to create the possible token types successions (used for eval only).
+* :py:func:`miditok.MusicTokenizer._create_base_vocabulary` to create the tokenizer's vocabulary.
 
 If needed, you can override the methods:
 

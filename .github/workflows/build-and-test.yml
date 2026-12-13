@@ -38,13 +38,16 @@ jobs:
         if: inputs.python-version == '3.10' || runner.os == 'Linux'
         run: |
           python -m pip install nlohmann-json==3.12.0
+          json_include="$(python -c 'import nlohmann_json; print(nlohmann_json.get_include())')"
           cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
-            -DNLOHMANN_JSON_INCLUDE_DIR="$(python -c 'import nlohmann_json; print(nlohmann_json.get_include())')" \
+            -DNLOHMANN_JSON_INCLUDE_DIR="$json_include" \
             -DMIDITOK_WITH_MODELS=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }} \
             -DFETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
           cmake --build build/native --config Release --parallel 3
           cmake --install build/native --config Release --prefix build/prefix
-          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build/prefix"
+          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release \
+            -DNLOHMANN_JSON_INCLUDE_DIR="$json_include" \
+            -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build/prefix"
           cmake --build build/consumer --config Release
           ctest --test-dir build/consumer -C Release --output-on-failure
 

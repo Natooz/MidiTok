@@ -552,7 +552,6 @@ template <class Base> struct PyTokenizer : Base, PythonHooks {
                 ++col;
             }
         }
-        this->graph = nb::cast<Graph>(self.attr("_create_token_types_graph")());
     }
     Streams score_to_tokens(const Score& score, bool ids_only, bool apply,
                             const ControlIndexes& indexes) const override {
@@ -650,7 +649,6 @@ template <class Base> struct PyTokenizer : Base, PythonHooks {
                       label.starts_with("ACBar") ? Kind::BarAttribute : Kind::TrackAttribute);
         }
         custom.append(control);
-        this->graph = this->create_token_types_graph();
     }
     nb::list compute_control(int index, nb::object track, int tpq, const std::vector<int>& bars,
                              nb::object requested) const override {
@@ -1283,7 +1281,6 @@ NB_MODULE(_core, m) {
                  }
                  return self.num_vocabs() == 1 ? nb::borrow<nb::list>(fields[0]) : fields;
              })
-        .def("_create_token_types_graph", &MusicTokenizer::tokens_types_graph)
         .def(
             "_score_to_tokens",
             [](const MusicTokenizer& self, nb::object score, nb::object indexes) {
@@ -1403,7 +1400,6 @@ NB_MODULE(_core, m) {
         .def_prop_ro("config", &config_object, docs::MusicTokenizer_config,
                      nb::sig("def config(self) -> TokenizerConfig"))
         .def_prop_ro("time_division", &MusicTokenizer::time_division)
-        .def_prop_ro("tokens_types_graph", &MusicTokenizer::tokens_types_graph)
         .def_prop_ro("_note_on_off", &MusicTokenizer::uses_note_on_off,
                      docs::MusicTokenizer_uses_note_on_off)
         .def_prop_ro("default_tempo", &MusicTokenizer::initial_tempo,

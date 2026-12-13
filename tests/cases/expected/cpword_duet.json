@@ -1,0 +1,60 @@
+{
+  "vocab": [
+    ["PAD_None", "BOS_None", "EOS_None", "MASK_None", "Family_Metric", "Family_Note"],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Ignore_None", "Bar_None", "Position_0",
+      "Position_1", "Position_2", "Position_3", "Position_4", "Position_5", "Position_6",
+      "Position_7"
+    ],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Ignore_None", "Pitch_60", "Pitch_61",
+      "Pitch_62", "PitchDrum_35", "PitchDrum_36", "PitchDrum_37", "PitchDrum_38"
+    ],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Ignore_None", "Velocity_63",
+      "Velocity_127"
+    ],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Ignore_None", "Duration_0.1.2",
+      "Duration_1.0.2", "Duration_1.1.2", "Duration_2.0.2"
+    ],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Ignore_None", "Program_0", "Program_24",
+      "Program_-1"
+    ]
+  ],
+  "ids": [
+    [
+      [4, 5, 4, 4, 4, 4],
+      [4, 6, 4, 4, 4, 4],
+      [5, 4, 5, 5, 6, 5],
+      [4, 7, 4, 4, 4, 4],
+      [5, 4, 6, 6, 5, 6],
+      [4, 5, 4, 4, 4, 4],
+      [4, 7, 4, 4, 4, 4],
+      [5, 4, 7, 6, 5, 5]
+    ]
+  ],
+  "decoded": {
+    "tpq": 2,
+    "tempos": [[0, 500000]],
+    "meters": [[0, 4, 4]],
+    "keys": [],
+    "tracks": [
+      {
+        "program": 0,
+        "is_drum": false,
+        "notes": [[0, 2, 60, 63], [9, 1, 62, 127]],
+        "controls": [],
+        "bends": []
+      },
+      {
+        "program": 24,
+        "is_drum": false,
+        "notes": [[1, 1, 61, 127]],
+        "controls": [],
+        "bends": []
+      }
+    ]
+  }
+}

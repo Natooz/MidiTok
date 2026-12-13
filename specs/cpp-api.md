@@ -445,12 +445,17 @@ width for a given configuration. MuMIDI can emit `[155, 4, 4]` for a bar
 and `[43, 4, 5, 19, 11]` for a note in the same stream. Preserve those row
 boundaries through slicing, concatenation and decoding.
 
+`tokens_errors` checks timing, notes and compound row structure. Adjacent
+token types alone never count as errors. In REMI, two consecutive
+`Pitch_60` tokens count as a duplicate only when `remove_duplicated_notes`
+is enabled.
+
 ### Extensions
 
 Allow subclasses of `MusicTokenizer` and every built-in in C++ and Python.
 Use protected virtual methods at stage boundaries. Dispatch once per score,
 track or stream according to that stage. Bind overrides through nanobind.
-C++ subclasses overriding vocabulary or graph creation pass
+C++ subclasses overriding vocabulary creation pass
 `DeferInitialization{}` to the protected REMI constructor, then call
 `initialize_vocabulary()` in the most-derived constructor. See the
 [standalone consumer](../tests/cpp/consumer.cpp). Python subclasses can
@@ -459,7 +464,6 @@ append labels to `super()._create_base_vocabulary()` during initialization.
 | Purpose | C++ hook | Python hook |
 | --- | --- | --- |
 | Declare base tokens | `create_base_vocabulary` | `_create_base_vocabulary` |
-| Define legal transitions | `create_token_types_graph` | `_create_token_types_graph` |
 | Collect events | `create_global_events`, `create_track_events` | `_create_global_events`, `_create_track_events` |
 | Place time tokens in a stream | `add_time_events` | `_add_time_events` |
 | Replace stream construction | `score_to_tokens` | `_score_to_tokens` |
@@ -467,9 +471,9 @@ append labels to `super()._create_base_vocabulary()` during initialization.
 
 For example, a `PhraseREMI` subclass can extend the base vocabulary with
 `Phrase_Start`, call the parent time-event hook, then insert
-`Event("Phrase", "Start", time=bar.time)` before selected bars. Its transition
-graph accepts the new marker, and its decoder can remove the marker before
-delegating to REMI. Both encoding paths must include the marker's ID.
+`Event("Phrase", "Start", time=bar.time)` before selected bars.
+Its decoder can remove the marker before delegating to REMI. Both encoding
+paths must include the marker's ID.
 Test a Python override called through the native pipeline and a C++ override
 called through a `MusicTokenizer&`. Exercise custom bar and track attribute
 controls through their existing computation hooks as well.

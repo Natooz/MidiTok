@@ -24,7 +24,6 @@ using Resolution = std::vector<std::pair<Range, int>>;
 using Programs = std::vector<std::pair<int, bool>>;
 /// Chord qualities and semitone intervals in matching order.
 using ChordMaps = std::vector<std::pair<std::string, std::vector<int>>>;
-using Graph = std::map<std::string, std::set<std::string>>;
 using ControlIndexes = std::map<int, std::map<int, std::vector<int>>>;
 using ABCReader = Score (*)(const std::filesystem::path&);
 
@@ -337,9 +336,8 @@ class MusicTokenizer {
     TokenId add_to_vocab(const std::string& token, std::size_t field = 0);
     /// Return all base IDs belonging to a token type in insertion order.
     std::vector<TokenId> token_ids_of_type(const std::string& type, std::size_t field = 0) const;
-    /// Report invalid transitions, timing and note errors per time step.
+    /// Report timing, note and compound row errors per time step.
     virtual double tokens_errors(const TokSequence& stream) const;
-    const Graph& tokens_types_graph() const { return graph; }
     int time_division() const { return division; }
     /// Whether notes are represented by paired onset and release tokens.
     bool uses_note_on_off() const { return note_on_off; }
@@ -405,11 +403,11 @@ class MusicTokenizer {
     bool combine_tracks() const {
         return settings.use_programs && settings.one_token_stream_for_programs;
     }
-    /// Subclasses overriding vocabulary or graph creation call initialize_vocabulary themselves.
+    /// Subclasses overriding vocabulary creation call initialize_vocabulary themselves.
     struct DeferInitialization {};
     virtual const char* name() const = 0;
     void restore(const std::vector<std::string>& saved_labels, const std::string& model);
-    /// Build the vocabulary, controls and transitions from the most-derived constructor.
+    /// Build the vocabulary and controls from the most-derived constructor.
     void initialize_vocabulary();
     virtual Events create_global_events(const Score& score) const;
     virtual Events create_track_events(const Score& score, std::size_t track) const;
@@ -420,8 +418,6 @@ class MusicTokenizer {
     virtual std::vector<TokSequence> score_to_tokens(const Score& score, bool ids_only,
                                                      bool apply_model,
                                                      const ControlIndexes& indexes) const;
-    virtual Graph create_token_types_graph() const;
-    void add_special_transitions(Graph& result) const;
     virtual void create_base_vocabulary();
     enum class Kind {
         Other,
@@ -489,7 +485,6 @@ class MusicTokenizer {
         bend{}, key{}, chord{};
     std::vector<Token> tokens;
     std::vector<std::string> labels;
-    Graph graph;
     // Compound fields refer to the same numeric events as the flat pipeline.
     struct Field {
         std::unordered_map<std::string, TokenId> vocabulary;
@@ -539,14 +534,13 @@ class BEAT : public MusicTokenizer {
     explicit BEAT(TokenizerConfig config = {});
     /// Restore a saved BEAT tokenizer and its optional model.
     static BEAT load(const std::filesystem::path& path);
-    /// Count invalid transitions and pitch codes in a base token stream.
+    /// Count invalid descending pitch codes in a base token stream.
     std::size_t count_errors(std::span<const TokenId> ids) const override;
 
   protected:
     BEAT(TokenizerConfig config, DeferInitialization);
     const char* name() const override { return "BEAT"; }
     void create_base_vocabulary() override;
-    Graph create_token_types_graph() const override;
     Events add_time_events(const Events& events, int) const override { return events; }
     std::vector<TokSequence> score_to_tokens(const Score& score, bool ids_only, bool apply_model,
                                              const ControlIndexes& indexes) const override;
@@ -585,7 +579,6 @@ class PerTok : public MusicTokenizer {
     const char* name() const override { return "PerTok"; }
     void create_base_vocabulary() override;
     Events add_time_events(const Events& events, int tpq) const override;
-    Graph create_token_types_graph() const override;
 
   private:
     friend class MusicTokenizer;
@@ -717,7 +710,6 @@ class Structured : public MusicTokenizer {
     const char* name() const override { return "Structured"; }
     void create_base_vocabulary() override;
     Events add_time_events(const Events& events, int tpq) const override;
-    Graph create_token_types_graph() const override;
 };
 /// Shared field vocabularies, encoding and decoding for pooled tokenizers.
 class CompoundTokenizer : public MusicTokenizer {
@@ -733,7 +725,6 @@ class CompoundTokenizer : public MusicTokenizer {
     enum class Format { CPWord, Octuple, MuMIDI };
     CompoundTokenizer(TokenizerConfig config, Format format, int max_bars);
     void create_base_vocabulary() override;
-    Graph create_token_types_graph() const override;
     Events add_time_events(const Events& events, int tpq) const override;
     Score tokens_to_score(const std::vector<TokSequence>& streams,
                           const Programs& programs) const override;

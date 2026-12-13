@@ -58,6 +58,14 @@ def test_two_bars() -> None:
     assert tokenizer.decode(ids).tpq == 2
 
 
+def test_repeated_pitches() -> None:
+    """Consecutive pitches only count as errors when duplicate checking is enabled."""
+    pitches = TokSequence(tokens=["Pitch_60", "Pitch_60"])
+    assert REMI().tokens_errors(pitches) == 0
+    tokenizer = REMI(TokenizerConfig(remove_duplicated_notes=True))
+    assert tokenizer.tokens_errors(pitches) == 0.5
+
+
 @pytest.mark.parametrize("combined", [False, True])
 def test_tracks(combined: bool) -> None:
     score = Score(

@@ -1,0 +1,6 @@
+{
+  "tpq": 480, "tempos": [], "meters": [], "keys": [],
+  "tracks": [
+    {"program": 0, "is_drum": false, "notes": [[0, 480, 60, 64], [2160, 240, 62, 120]], "controls": [], "bends": []}
+  ]
+}
