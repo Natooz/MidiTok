@@ -33,7 +33,10 @@ Events MusicTokenizer::create_track_events(const Score& score, std::size_t index
             events.push_back({program_ids[p + 1], time, p, end});
         events.push_back({id, time, p, end});
     };
+    const auto* performance = dynamic_cast<const PerTok*>(this);
     auto duration_id = [&](int time, int length) {
+        if (performance)
+            return duration + performance->nearest_duration(length);
         const int scale = beat(score, time) / positions_per_beat;
         return duration + nearest(durations, length, scale);
     };
@@ -65,7 +68,8 @@ Events MusicTokenizer::create_track_events(const Score& score, std::size_t index
                 ++i;
                 continue;
             }
-            const int tpb = beat(score, root.time);
+            const int tpb =
+                performance && score.time_signatures.empty() ? division : beat(score, root.time);
             const int window = tpb / c.beat_res.begin()->second;
             auto stop = i + 1;
             bool compatible = true;
@@ -167,6 +171,8 @@ Event MusicTokenizer::to_event(TokenEvent e) const {
     case Kind::Velocity:
         event.desc = std::to_string(token.value);
         [[fallthrough]];
+    case Kind::Pattern:
+    case Kind::MicroTiming:
     case Kind::Pedal:
     case Kind::PedalOff:
     case Kind::Bend:
@@ -242,22 +248,34 @@ void MusicTokenizer::complete_sequence(TokSequence& stream) const {
             stream.tokens.push_back(id_to_token(id));
 }
 
-std::pair<std::vector<int>, std::vector<int>> MusicTokenizer::split_ticks(const Score& score) {
+std::pair<std::vector<int>, std::vector<int>> MusicTokenizer::split_ticks(
+    const Score& score, bool only_notes_onsets) {
     std::vector<int> bars, beats;
     int last = 0;
-    for (auto& track : score.tracks)
-        if (!track.notes.empty())
-            last = std::max(last, track.notes.back().time);
+    if (only_notes_onsets) {
+        for (const auto& track : score.tracks)
+            if (!track.notes.empty())
+                last = std::max(last, track.notes.back().time);
+    } else
+        last = std::max(0, score.end() - 1);
+
+    // Every meter change starts a new bar, even on an unquantized input score.
+    auto next = score.time_signatures.begin();
     for (std::int64_t start = 0; start <= last;) {
-        auto& meter = meter_at(score, start);
-        if (!meter.numerator || !meter.denominator)
-            throw std::invalid_argument("Invalid time signature");
-        int tpb = score.tpq() * 4 / meter.denominator;
-        if (!tpb)
-            throw std::invalid_argument("Invalid preprocessed resolution");
+        while (next != score.time_signatures.end() && next->time <= start)
+            ++next;
+        const auto& meter = meter_at(score, start);
+        int tpb = compute_ticks_per_beat(meter.denominator, score.tpq());
+        if (!meter.numerator || !tpb)
+            throw std::invalid_argument("Invalid time signature or resolution");
         bars.push_back(start);
-        for (int i = 0; i < meter.numerator && start <= last; ++i, start += tpb)
+        for (int i = 0; i < meter.numerator && start <= last; ++i, start += tpb) {
+            if (next != score.time_signatures.end() && start >= next->time)
+                break;
             beats.push_back(start);
+        }
+        if (next != score.time_signatures.end())
+            start = std::min<std::int64_t>(start, next->time);
     }
     return {std::move(bars), std::move(beats)};
 }
@@ -270,9 +288,9 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
     const auto globals = create_global_events(score);
     // Structured preserves a single empty sequence even without global events.
     const bool keep_empty =
-        score.tracks.empty() && (settings.use_tempos || settings.use_key_signatures ||
+        score.tracks.empty() && (one_token_stream() || settings.use_tempos || settings.use_key_signatures ||
                                  dynamic_cast<const Structured*>(this));
-    const auto count = one_token_stream() || keep_empty ? 1 : score.tracks.size();
+    const auto count = combine_tracks() || keep_empty ? 1 : score.tracks.size();
     std::vector<Events> tracks(count, globals);
     std::vector<int> bars, beats;
     const auto* compound = dynamic_cast<const CompoundTokenizer*>(this);
@@ -285,7 +303,7 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
         bars.resize(limit);
     }
     for (std::size_t i = 0; i < score.tracks.size(); ++i) {
-        auto& events = tracks[one_token_stream() ? 0 : i];
+        auto& events = tracks[combine_tracks() ? 0 : i];
         if (auto it = indexes.find(i); it != indexes.end()) {
             auto ac = attribute_events(score, i, bars, beats, it->second);
             events.insert(events.end(), ac.begin(), ac.end());
@@ -300,7 +318,13 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
     for (std::size_t i = 0; i < count; ++i) {
         auto& events = tracks[i];
         sort_events(events);
-        if (one_token_stream() && settings.program_changes) {
+        // Track controls sort before the first bar, but their public tick is zero.
+        for (auto& event : events) {
+            if (tokens.at(event.id).kind != Kind::TrackAttribute)
+                break;
+            event.time = 0;
+        }
+        if (combine_tracks() && settings.program_changes) {
             Events with_programs;
             int previous = -2;
             for (const auto& e : events) {
@@ -315,10 +339,12 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
             events = std::move(with_programs);
         }
         auto timed = add_time_events(events, score.tpq());
-        if (!one_token_stream() && settings.program_changes && !score.tracks.empty()) {
+        if (!combine_tracks() && settings.program_changes && !score.tracks.empty()) {
             const auto& track = score.tracks[i];
             int p = track.is_drum ? -1 : track.program;
-            timed.insert(timed.begin(), TokenEvent{program_ids[p + 1], 0, p});
+            const auto* mmm = dynamic_cast<const MMM*>(this);
+            const bool delimited = mmm && !timed.empty() && timed.front().id == mmm->start_id;
+            timed.insert(timed.begin() + delimited, TokenEvent{program_ids[p + 1], 0, p});
         }
         auto& seq = streams.emplace_back();
         if (!fields.empty()) {
@@ -330,36 +356,58 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
             }
             continue;
         }
-        seq.ids.reserve(timed.size());
-        for (auto e : timed)
-            seq.ids.push_back(e.id);
-        if (!ids_only) {
-            seq.ticks_bars = bars;
-            seq.ticks_beats = beats;
-            seq.events.reserve(timed.size());
-            seq.tokens.reserve(timed.size());
-            for (auto e : timed) {
-                seq.tokens.push_back(id_to_token(e.id));
-                seq.events.push_back(to_event(e));
-            }
+        pack_flat(seq, timed, ids_only, apply_model, bars, beats);
+    }
+    return streams;
+}
+void MusicTokenizer::pack_flat(TokSequence& seq, const Events& timed, bool ids_only,
+                               bool apply_model, const std::vector<int>& bars,
+                               const std::vector<int>& beats) const {
+    seq.ids.reserve(timed.size());
+    for (auto e : timed)
+        seq.ids.push_back(e.id);
+    if (!ids_only) {
+        seq.ticks_bars = bars;
+        seq.ticks_beats = beats;
+        seq.events.reserve(timed.size());
+        seq.tokens.reserve(timed.size());
+        for (auto e : timed) {
+            seq.tokens.push_back(id_to_token(e.id));
+            seq.events.push_back(to_event(e));
         }
-        if (apply_model && is_trained()) {
-            compress(seq, timed, settings.encode_ids_split == "bar" ? bars : beats);
+    }
+    if (apply_model && is_trained()) {
+        compress(seq, timed, settings.encode_ids_split == "bar" ? bars : beats);
+    }
+}
+std::vector<TokSequence> MusicTokenizer::encode_score(const Score& score, bool ids_only, bool apply,
+                                                      bool prepared, const ControlIndexes& indexes,
+                                                      bool concatenate) const {
+    auto streams = prepared ? score_to_tokens(score, ids_only, apply, indexes)
+                            : score_to_tokens(preprocess_score(score), ids_only, apply, indexes);
+    // MMM compresses each track separately before joining. All tracks use the same split grid.
+    if (concatenate && one_token_stream() && streams.size() > 1) {
+        auto& first = streams.front();
+        auto append = [](auto& dest, auto& source) {
+            dest.insert(dest.end(), std::make_move_iterator(source.begin()),
+                        std::make_move_iterator(source.end()));
+        };
+        for (std::size_t i = 1; i < streams.size(); ++i) {
+            append(first.ids, streams[i].ids);
+            append(first.tokens, streams[i].tokens);
+            append(first.events, streams[i].events);
         }
+        streams.resize(1);
     }
     return streams;
 }
 std::vector<TokSequence> MusicTokenizer::encode(const Score& score, bool apply, bool prepared,
                                                 const ControlIndexes& indexes) const {
-    if (prepared)
-        return score_to_tokens(score, false, apply, indexes);
-    return score_to_tokens(preprocess_score(score), false, apply, indexes);
+    return encode_score(score, false, apply, prepared, indexes);
 }
 std::vector<TokSequence> MusicTokenizer::encode_ids(const Score& score, bool apply, bool prepared,
                                                     const ControlIndexes& indexes) const {
-    if (prepared)
-        return score_to_tokens(score, true, apply, indexes);
-    return score_to_tokens(preprocess_score(score), true, apply, indexes);
+    return encode_score(score, true, apply, prepared, indexes);
 }
 std::vector<TokSequence> MusicTokenizer::encode(const std::filesystem::path& path,
                                                 bool apply) const {

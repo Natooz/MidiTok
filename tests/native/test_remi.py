@@ -144,7 +144,14 @@ def test_installed_api() -> None:
     stub = (package / "_core.pyi").read_text(encoding="utf-8")
     assert "class REMI(MusicTokenizer)" in stub
     assert "NDArray[uint32]" in stub
-    for obj in (REMI, REMI.encode, REMI.encode_ids):
+    for obj in (
+        REMI,
+        REMI.encode,
+        REMI.encode_ids,
+        miditok.BEAT,
+        miditok.MMM,
+        miditok.PerTok,
+    ):
         assert obj.__doc__
         description = obj.__doc__.splitlines()[-1]
         assert description

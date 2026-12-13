@@ -202,7 +202,7 @@ void time_bins(const Resolution& ranges, int grid, std::vector<int>& ticks, auto
 }
 } // namespace
 
-void MusicTokenizer::add_note_tokens() {
+void MusicTokenizer::add_note_tokens(bool include_durations) {
     pitch = labels.size();
     for (int i = settings.pitch_range.first; i <= settings.pitch_range.second; ++i)
         add((note_on_off ? "NoteOn_" : "Pitch_") + std::to_string(i), Kind::Pitch, i);
@@ -214,6 +214,8 @@ void MusicTokenizer::add_note_tokens() {
     for (int v : velocities)
         add("Velocity_" + std::to_string(v), Kind::Velocity, v);
     duration = labels.size();
+    if (!include_durations)
+        return;
     if ((!note_on_off && !settings.use_note_duration_programs.empty()) ||
         settings.sustain_pedal_duration)
         time_bins(settings.beat_res, positions_per_beat, durations,

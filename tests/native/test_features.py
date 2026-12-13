@@ -19,7 +19,18 @@ from symusic import (
     Track,
 )
 
-from miditok import REMI, TSD, Event, MIDILike, Structured, TokenizerConfig, TokSequence
+from miditok import (
+    BEAT,
+    MMM,
+    REMI,
+    TSD,
+    Event,
+    MIDILike,
+    PerTok,
+    Structured,
+    TokenizerConfig,
+    TokSequence,
+)
 from miditok.attribute_controls import (
     AttributeControl,
     BarAttributeControl,
@@ -93,21 +104,203 @@ def test_musical_events() -> None:
     assert errors > 0
 
 
+@pytest.mark.parametrize("positions", [False, True])
+@pytest.mark.parametrize("microtiming", [False, True])
+def test_pertok_grid(tmp_path: Path, positions: bool, microtiming: bool) -> None:
+    """Keep offsets local to each note, including early attacks in the next bar."""
+    tokenizer = PerTok(
+        TokenizerConfig(
+            beat_res={(0, 4): 4, (0, 2): 3},
+            ticks_per_quarter=120,
+            use_position_toks=positions,
+            use_microtiming=microtiming,
+            max_microtiming_shift=0.125,
+            num_microtiming_bins=30,
+            use_velocities=False,
+            use_time_signatures=False,
+            remove_duplicated_notes=microtiming,
+        )
+    )
+    onsets = [34, 39, 473, 517]
+    score = Score(tpq=120, tracks=[Track(notes=[Note(t, 40, 60, 80) for t in onsets])])
+    tokenizer.save(tmp_path)
+    restored = PerTok(params=tmp_path)
+    assert restored == tokenizer
+    assert restored.tpq == 120
+    assert restored.min_timeshift == 15
+    assert restored.timeshift_tick_values[:5].tolist() == [0, 30, 40, 60, 80]
+    tracks = restored.encode(score)
+    assert isinstance(tracks, list)
+    (seq,) = tracks
+    assert seq.tokens[0] == ("Position_30" if positions else "TimeShift_0.30.120")
+    assert seq.tokens.count("Duration_0.40.120") == len(onsets)
+    assert seq.tokens.count("Bar_None") == 1
+    offsets = [t for t in seq.tokens if str(t).startswith("MicroTiming_")]
+    assert offsets == (
+        ["MicroTiming_4", "MicroTiming_9", "MicroTiming_-7", "MicroTiming_-3"]
+        if microtiming
+        else []
+    )
+    assert restored.tokens_errors(seq) == 0
+    np.testing.assert_array_equal(restored.encode_ids(score)[0], seq.ids)
+    decoded = restored.decode(tracks)
+    assert decoded.tpq == 120
+    assert [n.time for n in decoded.tracks[0].notes] == (
+        onsets if microtiming else [30, 30, 480, 520]
+    )
+
+
+def test_pertok_bins_and_program_header() -> None:
+    """Round fractional bins like NumPy and leave per-track program headers untimed."""
+    tokenizer = PerTok(
+        TokenizerConfig(
+            ticks_per_quarter=480,
+            use_microtiming=True,
+            max_microtiming_shift=0.25,
+            num_microtiming_bins=110,
+            use_programs=True,
+            one_token_stream_for_programs=False,
+            program_changes=True,
+        )
+    )
+    np.testing.assert_array_equal(
+        tokenizer.microtiming_tick_values, np.linspace(-120, 120, 111, dtype=np.intc)
+    )
+    score = Score(
+        tpq=480,
+        time_signatures=[TimeSignature(0, 4, 4)],
+        tracks=[Track(program=20, notes=[Note(0, 240, 66, 64)])],
+    )
+    tracks = tokenizer.encode(score)
+    assert isinstance(tracks, list)
+    assert tracks[0].tokens[:2] == ["Program_20", "TimeSig_4/4"]
+    assert tokenizer.tokens_errors(tracks[0]) == 0
+
+
+def test_pertok_single_tick_grid() -> None:
+    """Keep simultaneous attacks on tick zero when one subdivision is a single tick."""
+    tokenizer = PerTok(TokenizerConfig(beat_res={(0, 4): 4}, ticks_per_quarter=4))
+    score = Score(
+        tpq=4, tracks=[Track(notes=[Note(i // 2, 1, 60 + i, 64) for i in range(3)])]
+    )
+    decoded = tokenizer.decode(tokenizer.encode(score))
+    assert [n.time for n in decoded.tracks[0].notes] == [0, 0, 1]
+
+
+def test_pertok_options() -> None:
+    """Reject missing resolution or an incomplete microtiming configuration."""
+    with pytest.raises(ValueError, match="ticks_per_quarter"):
+        PerTok()
+    with pytest.raises(ValueError, match="num_microtiming_bins"):
+        PerTok(TokenizerConfig(ticks_per_quarter=480, use_microtiming=True))
+
+
+@pytest.mark.parametrize("base", [REMI, TSD, MIDILike])
+def test_mmm_tracks(tmp_path: Path, base: type[REMI | TSD | MIDILike]) -> None:
+    """Keep simultaneous tracks with the same program independent across all bases."""
+    config = TokenizerConfig(
+        base_tokenizer=base.__name__,
+        use_tempos=True,
+        ac_note_density_bar=True,
+        max_bar_embedding=64,
+        max_duration=(2, 0, 8),
+    )
+    tokenizer = MMM(config)
+    tokenizer.add_to_vocab("Phrase_Start")
+    tokenizer.save(tmp_path)
+    loaded = MMM(params=tmp_path)
+    assert loaded == tokenizer
+    snapshot = loaded.base_tokenizer
+    assert isinstance(snapshot, base)
+    assert snapshot.vocab == loaded.vocab
+    assert len(snapshot.attribute_controls) == 1
+    score = Score(
+        tpq=480,
+        tracks=[Track(notes=[Note(0, 480, p, 80)]) for p in (60, 67)],
+        tempos=[Tempo(0, 100)],
+    )
+    joined = loaded.encode(score)
+    tracks = loaded.encode(score, concatenate_track_sequences=False)
+    assert isinstance(joined, TokSequence)
+    assert isinstance(tracks, list)
+    assert len(tracks) == 2
+    assert joined.ids == tracks[0].ids + tracks[1].ids
+    np.testing.assert_array_equal(loaded.encode_ids(score), joined.ids)
+    arrays = loaded.encode_ids(score, concatenate_track_sequences=False)
+    assert isinstance(arrays, list)
+    for array, track in zip(arrays, tracks, strict=True):
+        np.testing.assert_array_equal(array, track.ids)
+        assert track.tokens[:2] == ["Track_Start", "Program_0"]
+        assert track.tokens[-1] == "Track_End"
+    assert loaded.split_tokseq_per_track(joined, keep_track_tokens=True) == tracks
+    assert loaded.split_tokseq_per_track(joined) == [track[1:-1] for track in tracks]
+    assert loaded.tokens_errors(tracks[:1]) == [0]
+    path = tmp_path / "tracks.json"
+    loaded.save_tokens(tracks, path)
+    restored = loaded.load_tokens(path)
+    assert isinstance(restored, list)
+    assert [track.ids for track in restored] == [track.ids for track in tracks]
+    decoded = loaded.decode(joined)
+    assert decoded == loaded.decode(tracks)
+    assert [track.notes[0].pitch for track in decoded.tracks] == [60, 67]
+    assert len(decoded.tempos) == 1
+
+
+def test_mmm_base_required() -> None:
+    """Reject missing and unsupported base tokenizers before encoding."""
+    with pytest.raises(ValueError, match="base_tokenizer"):
+        MMM()
+    with pytest.raises(ValueError, match="base_tokenizer"):
+        MMM(TokenizerConfig(base_tokenizer="CPWord"))
+
+
+def test_mmm_model(tmp_path: Path) -> None:
+    """Restart beat splitting for each track when compressing a joined stream."""
+    tokenizer = MMM(TokenizerConfig(base_tokenizer="TSD", encode_ids_split="beat"))
+    score = Score(
+        tpq=480,
+        tracks=[
+            Track(notes=[Note(i * 480, 480, pitch, 64) for i in range(12)])
+            for pitch in (60, 72)
+        ],
+    )
+    path = tmp_path / "tracks.mid"
+    score.write_midi(path)
+    joined = tokenizer.encode(score)
+    assert isinstance(joined, TokSequence)
+    parts = tokenizer.split_tokseq_per_track(joined, keep_track_tokens=True)
+    tokenizer.train(len(tokenizer) + 10, "BPE", files_paths=[path])
+    tokenizer.encode_token_ids(joined)
+    assert joined.are_ids_encoded
+    np.testing.assert_array_equal(joined.ids, tokenizer.encode_ids(score))
+    assert tokenizer.split_tokseq_per_track(joined, keep_track_tokens=True) == parts
+
+
 @pytest.mark.parametrize(
     ("model", "split"), [("BPE", "no"), ("Unigram", "beat"), ("WordPiece", "bar")]
 )
-@pytest.mark.parametrize("kind", [REMI, TSD, MIDILike, Structured])
+@pytest.mark.parametrize("kind", [BEAT, MMM, REMI, TSD, MIDILike, PerTok, Structured])
 def test_model(
     tmp_path: Path,
     model: str,
     split: Literal["bar", "beat", "no"],
-    kind: type[REMI | TSD | MIDILike | Structured],
+    kind: type[BEAT | MMM | REMI | TSD | MIDILike | PerTok | Structured],
 ) -> None:
     """Round-trip trained models and compressed sequences for every flat tokenizer."""
     from miditok import TokTrainingIterator
 
     path = Path(__file__).parents[1] / "MIDIs_one_track" / "POP909_008.mid"
-    tokenizer = kind(TokenizerConfig(use_programs=True, encode_ids_split=split))
+    config = TokenizerConfig(use_programs=True, encode_ids_split=split)
+    if kind is PerTok:
+        config.additional_params.update(
+            ticks_per_quarter=480,
+            use_microtiming=True,
+            max_microtiming_shift=0.25,
+            num_microtiming_bins=110,
+        )
+    elif kind is MMM:
+        config.additional_params["base_tokenizer"] = "TSD"
+    tokenizer = kind(config)
     base = tokenizer.encode(path, encode_ids=False)
     assert isinstance(base, TokSequence)
     size = len(tokenizer) + 64
@@ -246,3 +439,38 @@ def test_attribute_controls() -> None:
     assert seq[0].tokens.count("ACBarPhrase_Start") == 2
     assert "ACBarPitchClass_0" in seq[0].tokens
     assert tokenizer.decode(seq).tracks[0].notes[0].pitch == 60
+
+
+def test_beat_compound_meter_and_trailing_rests() -> None:
+    """Count six eighth notes and retain silence through the final pedal release."""
+    from miditok.utils import get_beats_ticks
+
+    score = Score(
+        tpq=8,
+        time_signatures=[TimeSignature(0, 6, 8)],
+        tracks=[
+            Track(
+                notes=[Note(0, 4, 60, 80)],
+                controls=[ControlChange(0, 64, 127), ControlChange(24, 64, 0)],
+            )
+        ],
+    )
+    tokenizer = BEAT()
+    stream = tokenizer.encode(score)
+    assert isinstance(stream, TokSequence)
+    assert get_beats_ticks(score) == stream._ticks_beats == [0, 4, 8, 12, 16, 20]
+    assert stream.tokens[-10:] == ["Beat_None", "Rest_None"] * 5
+    assert tokenizer.decode(stream).tracks[0].notes[0].duration == 4
+
+
+def test_beat_invalid_groups() -> None:
+    """Reject invalid pitch intervals and ignore sustains without an onset."""
+    tokenizer = BEAT(TokenizerConfig(use_velocities=False))
+    prefix = ["Bar_None", "TimeSig_4/4", "Beat_None", "Program_0"]
+    for interval in ("Pitch_0", "Pitch_61"):
+        labels = [*prefix, "Pitch_60", "Pattern_53", interval, "Pattern_53"]
+        assert tokenizer._tokens_errors(labels) == 1
+        assert tokenizer.tokens_errors(labels) == 1 / len(labels)
+    incomplete = [*prefix, "Pitch_60", "Pattern_80", "Pitch_4"]
+    assert not tokenizer.decode(incomplete).tracks[0].notes
+    assert tokenizer.tokens_errors(["BOS_None", *prefix, "Rest_None", "EOS_None"]) == 0

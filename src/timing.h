@@ -5,6 +5,13 @@
 namespace miditok::detail {
 using Meter = symusic::TimeSignature<symusic::Tick>;
 using Tempo = symusic::Tempo<symusic::Tick>;
+/// Supply the initial meter and tempo when decoding a stream without them.
+inline void add_default_metadata(Score& score, double default_tempo) {
+    if (score.time_signatures.empty() || score.time_signatures.front().time != 0)
+        score.time_signatures.emplace(score.time_signatures.begin(), 0, 4, 4);
+    if (score.tempos.empty() || score.tempos.front().time != 0)
+        score.tempos.insert(score.tempos.begin(), Tempo::from_qpm(0, default_tempo));
+}
 inline bool continuous_controller(int number) {
     static const std::set<int> numbers{1,  2,  4,  5,  7,  8,  10, 11, 64, 67, 71, 72,
                                        73, 74, 75, 76, 77, 78, 91, 92, 93, 94, 95};
@@ -18,6 +25,13 @@ inline int tick(std::int64_t value) {
         throw std::overflow_error("Tick outside Symusic range");
     return static_cast<int>(value);
 }
+// PerTok 3.x scales its bar counter by denominator / 4, while shifts stay in TPQ ticks.
+inline std::int64_t pertok_bar_ticks(int numerator, int denominator, int tpq) {
+    auto length = std::int64_t(numerator) * denominator * tpq / 4;
+    if (!length)
+        throw std::invalid_argument("PerTok resolution too low for the time signature");
+    return length;
+}
 inline const Meter& meter_at(const Score& score, int time) {
     auto& changes = score.time_signatures;
     if (changes.size() == 1 && time >= changes.front().time)
@@ -28,10 +42,7 @@ inline const Meter& meter_at(const Score& score, int time) {
     return it == changes.begin() ? common : it[-1];
 }
 inline int beat(const Score& score, int time) {
-    const auto denominator = meter_at(score, time).denominator;
-    if (!denominator)
-        throw std::invalid_argument("Invalid time signature");
-    return score.tpq() * 4 / denominator;
+    return compute_ticks_per_beat(meter_at(score, time).denominator, score.tpq());
 }
 // Ties go to the upper bin. Scale the bins before comparing distances.
 inline TokenId nearest(const std::vector<int>& bins, int value, int scale = 1) {

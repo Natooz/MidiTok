@@ -8,16 +8,21 @@ shared interfaces and the first REMI acceptance case.
 
 ## Build and test the alpha
 
-The root project builds MidiTok 4.0.0a1 with seven native tokenizers.
+The root project builds MidiTok 4.0.0a1 with all ten tokenizers in C++.
 REMI, TSD and MIDILike support chords, rests, intervals, tempos, time and key
 signatures, program changes, controllers, sustain pedals, bends and attribute
-controls. Structured keeps a fixed pattern of fields for each note.
+controls. Structured keeps a fixed pattern of fields for each note. BEAT
+interleaves tracks in four-step beats and preserves repeated programs.
+MMM encodes tracks separately with REMI, TSD or MIDILike and joins them by
+default. See the [track handling examples](specs/cpp-api.md#mmm-tracks).
+PerTok preserves performance timing with overlapping beat grids and optional
+[signed tick offsets](specs/cpp-api.md#pertok-microtiming).
 CPWord and Octuple use fixed-width rows. MuMIDI uses shorter rows for metric,
 program and chord events. These formats have one vocabulary per field and
 do not support subword training.
 
-Use the separate 3.x project under `src/` for PerTok, BEAT, MMM and
-the reference tests. The new JSON artifacts require MidiTok 4.
+Use the separate 3.x project under `src/` for the reference tests.
+The new JSON artifacts require MidiTok 4.
 
 ### Standalone C++
 
@@ -81,13 +86,39 @@ python -m tests.tokenizer_parity build/parity
 
 The [comparison](tests/tokenizer_parity.py) reuses the parameter sets in
 `test_tokenize.py`. It snapshots 3.x score events, vocabulary order, per-stream
-IDs and decoded musical data. The wheel checks 5,043 score/configuration pairs
+IDs and decoded musical data. The wheel checks 5,600 score/configuration pairs
 on identical in-memory scores, with 1,585 each for REMI, TSD and MIDILike,
-45 for Structured, 117 for CPWord, 69 for Octuple and 57 for MuMIDI.
+459 for MMM, 45 for Structured, 41 for PerTok, 117 for CPWord, 69 for Octuple
+and 57 each for MuMIDI and BEAT.
 It checks each fast encoding against its full sequence and requires zero
 token errors. File parsing, training and Python
 extensions have separate tests. For trained inputs, keep the full sequence
 when decoding ambiguous raw IDs that could also be base IDs.
+
+## Shared C++ and Python test cases
+
+The [C++ consumer](tests/cpp/consumer.cpp) already tests the installed library
+through CTest. Extend it with a separate case runner that links only the public
+C++ target and reads the same inputs and expected results as pytest.
+
+- [ ] Start with the two-bar REMI example, `POP909_008.mid` and a BEAT case
+  with two tracks sharing a program. Give each case a stable name, a relative
+  MIDI path or explicit score events, a tokenizer name, a config JSON path,
+  tokenizer-specific options and expected results. Reuse the repository MIDI
+  files and the score fields from [the parity tests](tests/tokenizer_parity.py).
+- [ ] Check in small, reviewed expectations from the 3.x reference or hand
+  calculations. Store ordered vocabulary, per-stream base IDs, row boundaries
+  and decoded events. Keep reader-dependent MIDI cases separate from identical
+  in-memory scores. Regenerate expectations only as an explicit maintenance step.
+- [ ] Parameterize pytest and register CTest cases from the same manifest.
+  Construct the tokenizer independently via each public API. Compare
+  `encode`, `encode_ids`, `tokens_errors`, decoding the expected IDs and
+  save/load. Report the case name, stream and first differing token or event.
+- [ ] Run CTest against the installed C++ library without Python, in both
+  base and model-enabled builds. Run the same cases against the wheel in the
+  test job. Keep Python-specific NumPy, subclass, Hub and PyTorch checks in pytest.
+- [ ] Expand coverage across tokenizers, including variable-width MuMIDI rows,
+  meter changes, malformed streams and fixed trained-model fixtures.
 
 ## Compatibility baseline
 
@@ -101,7 +132,7 @@ when decoding ambiguous raw IDs that could also be base IDs.
   independently so a matching change to both directions cannot hide a regression.
 - [x] Build Symusic 0.7.0 from source, run its standalone C++ consumer, and
   verify the Python extension, generated stubs and whole-score Arrow round trip.
-- [x] Migrate the shared fixtures for the seven ported tokenizers to
+- [x] Migrate the shared fixtures for all ten tokenizers to
   [Symusic 0.7](#shared-test-matrix).
 - [x] Remove the two trailing line feeds after the last MIDI chunk in
   `tests/MIDIs_multitrack/d6caebd1964d9e4a3c5ea59525230e2a.mid` when migrating.
@@ -140,7 +171,7 @@ python -m pytest tests/native
 
 ### Shared test matrix
 
-- [x] Each OS and Python pair in the [CI matrix](.github/workflows/pytest.yml)
+- [x] Each OS and Python pair in the [CI matrix](.github/workflows/test.yml)
   has independent [build and test jobs](.github/workflows/build-and-test.yml).
   The test job installs the MidiTok, Symusic and Symusic ABC wheels from its
   build artifact. Both suites use that installation. Failed tests can be rerun
@@ -162,6 +193,9 @@ python -m pytest tests/native
   - [x] CPWord
   - [x] Octuple
   - [x] MuMIDI
+  - [x] BEAT
+  - [x] MMM with REMI, TSD and MIDILike
+  - [x] PerTok
 - [x] Run the applicable attribute control, sequence, training, save/load,
   utility and method tests. Include tensor inputs, legacy MidiFile conversion
   and serial MIDI dataset tokenization with relative paths and collision handling.
@@ -173,15 +207,18 @@ attribute or module. A different exception, a failed assertion or an unexpected
 pass fails the job. Remove the corresponding marker as each feature lands.
 Use `-rx` to see the individual expected failures.
 
-The first complete macOS run on Python 3.14 passed 5,676 shared cases. Four
-were skipped because of Hub credentials and the existing unsplit WordPiece
-exclusion. The remaining 1,051 expected failures break down as follows.
+With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,462
+shared cases and 66 native Python API tests. Four shared cases were skipped
+because of Hub credentials and the existing unsplit WordPiece exclusion.
+The remaining 265 expected failures cover the first three items below.
 
-- [ ] Port BEAT, MMM and PerTok and enable their 786 cases.
-- [ ] Restore the Python PyTorch datasets, collator and file splitting (260 cases).
+- [ ] Restore the PyTorch datasets and collator in Python, using native score
+  and sequence splitting through the bindings (260 cases).
 - [ ] Restore the Python Hub integration (four local cases). Run the remote
   round trip separately with credentials.
-- [ ] Port dataset augmentation (one case).
+- [ ] Port score and dataset augmentation to C++ and expose them in Python
+  (one shared case). Check pitch limits, clipped velocities, negative duration
+  offsets and drum behavior directly on scores.
 - [ ] Complete dataset validation callbacks, ABC and parallel processing.
   Move the remaining Python instrument grouping and filtering logic to C++.
 - [ ] Verify all supported OS and Python combinations on CI. Keep the 3.x
@@ -198,19 +235,27 @@ on the same in-memory score to isolate changes in file parsing.
 - [x] Match the original base REMI MIDI matrix, including multitrack and
   program changes. Run the existing controller and meter-change tests.
 - [ ] Check malformed streams and custom transition graphs against 3.x.
+- [ ] Check decoded track names against the General MIDI instrument table.
+  The current score comparisons cover programs and drum flags but omit names.
 - [x] Port TSD, MIDILike and Structured.
 - [x] Port CPWord, Octuple and MuMIDI with pooled vocabularies. Check
   [row shapes and per-field additions](tests/native/test_compound.py),
   including empty scores, clipping and saved token files.
-- [ ] Port PerTok and BEAT.
-- [ ] Port MMM with each supported base tokenizer.
+- [x] Port BEAT, including repeated programs, bar-aligned metadata, four-step
+  patterns, split points and sustains across denominator changes.
+- [x] Port PerTok with configurable microtiming. Verify overlapping grids,
+  position and time-shift modes, offset rounding, validation and trained
+  tokenizer reloads.
+- [x] Port MMM with REMI, TSD and MIDILike. Check track delimiters, repeated
+  programs, per-track attribute controls, model training and splitting joined
+  streams back into separate tracks.
 - [x] Port bar and track attribute controls and test Python subclass overrides
   for both tokenizers and controls.
 - [ ] Port augmentation, score utilities, splitting, dataset tokenization,
   filtering and dataset helpers. Keep Hub and PyTorch integrations in
   Python and test their calls into the native core, including multiprocessing.
 - [x] Implement C++ and Python save/load round trips with versioned artifacts
-  for the seven tokenizers, including configs, field vocabularies, trained
+  for all ten tokenizers, including configs, field vocabularies, trained
   models for flat tokenizers and token files.
 - [x] Add optional Hugging Face Tokenizers support behind a private C ABI.
   Cover BPE, Unigram and WordPiece training, retraining and inference from

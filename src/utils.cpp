@@ -61,6 +61,12 @@ void merge_tracks(Score &score, bool effects, bool by_program) {
     score.tracks = std::move(tracks);
 }
 
+int compute_ticks_per_beat(int denominator, int division) {
+    if (denominator <= 0 || division <= 0)
+        throw std::invalid_argument("Expected a positive denominator and time division");
+    return tick(std::int64_t(division) * 4 / denominator);
+}
+
 std::vector<Range> get_score_ticks_per_beat(const Score &score) {
     std::vector<Range> sections;
     int ticks = beat(score, 0);

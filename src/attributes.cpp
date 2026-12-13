@@ -10,7 +10,7 @@ constexpr std::array names{"Whole", "Half", "Quarter", "Eight", "Sixteenth", "Th
 }
 void MusicTokenizer::add_attributes() {
     auto& c = settings;
-    if (one_token_stream()) {
+    if (combine_tracks()) {
         c.ac_polyphony_track = c.ac_polyphony_bar = c.ac_pitch_class_bar = c.ac_note_density_track =
             false;
         c.ac_note_density_bar = c.ac_note_duration_track = c.ac_note_duration_bar =

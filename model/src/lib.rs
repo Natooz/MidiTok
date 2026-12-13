@@ -16,8 +16,8 @@ fn symbol(id: u32) -> Result<char, String> {
         .ok_or_else(|| "Base ID outside the model alphabet".into())
 }
 
-fn words(ids: &[u32]) -> Result<Vec<String>, String> {
-    ids.split(|&v| v == u32::MAX)
+fn words(ids: &[u32], skip_specials: u32) -> Result<Vec<String>, String> {
+    ids.split(|&v| v == u32::MAX || v < skip_specials)
         .filter(|word| !word.is_empty())
         .map(|word| word.iter().copied().map(symbol).collect())
         .collect()
@@ -81,7 +81,9 @@ fn train(
         ),
         _ => return Err("Expected BPE, WordPiece or Unigram".into()),
     };
-    let samples = words(ids)?;
+    // At inference the engine isolates reserved symbols such as MMM track markers.
+    // Learning them again as ordinary pieces also duplicates Unigram vocabulary IDs.
+    let samples = words(ids, special)?;
     if samples.is_empty() {
         return Err("No training tokens".into());
     }
@@ -178,7 +180,7 @@ pub unsafe extern "C" fn mt_model_encode(
 ) -> *mut c_char {
     boundary(|| {
         let mut count = 0;
-        for word in words(std::slice::from_raw_parts(ids, len))? {
+        for word in words(std::slice::from_raw_parts(ids, len), 0)? {
             let encoding = (*model).encode(word, false)?;
             let result = encoding.get_ids();
             if count + result.len() > len {

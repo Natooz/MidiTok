@@ -20,6 +20,7 @@ from symusic import (
 
 from . import _core
 from ._core import (
+    compute_ticks_per_beat,
     get_num_notes_per_bar,
     num_bar_pos,
     split_score_per_beats,
@@ -34,6 +35,7 @@ from .constants import (
 from .midi_tokenizer import convert_ids_tensors_to_list
 
 __all__ = [
+    "compute_ticks_per_beat",
     "concat_scores",
     "convert_ids_tensors_to_list",
     "filter_dataset",
@@ -100,16 +102,12 @@ def get_score_ticks_per_beat(score: Score) -> np.ndarray:
 
 def get_bars_ticks(score: Score, only_notes_onsets: bool = False) -> list[int]:
     """Return bar starts up to the score end or through the last onset."""
-    if only_notes_onsets:
-        return _core._split_ticks(score)[0]
-    return list(score.downbeats()) or [0]
+    return _core._split_ticks(score, only_notes_onsets)[0]
 
 
 def get_beats_ticks(score: Score, only_notes_onsets: bool = False) -> list[int]:
     """Return beat starts up to the score end or through the last onset."""
-    if only_notes_onsets:
-        return _core._split_ticks(score)[1]
-    return list(score.beats()) or [0]
+    return _core._split_ticks(score, only_notes_onsets)[1]
 
 
 def merge_scores(scores: list[Score]) -> Score:

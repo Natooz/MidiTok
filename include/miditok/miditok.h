@@ -18,7 +18,8 @@ using Score = symusic::Score<symusic::Tick>;
 using Track = Score::track_type;
 using TokenId = std::uint32_t;
 using Range = std::pair<int, int>;
-using Resolution = std::map<Range, int>;
+/// Preserve declaration order for overlapping PerTok grids and equal-distance ties.
+using Resolution = std::vector<std::pair<Range, int>>;
 using Programs = std::vector<std::pair<int, bool>>;
 using Graph = std::map<std::string, std::set<std::string>>;
 using ControlIndexes = std::map<int, std::map<int, std::vector<int>>>;
@@ -29,6 +30,8 @@ void merge_tracks(Score& score, bool effects = true, bool by_program = false);
 void fix_offsets_overlapping_notes(Track& track);
 /// Drop adjacent notes with equal onsets and pitches, optionally comparing durations.
 void remove_duplicated_notes(Track& track, bool consider_duration = false);
+/// Return ticks per denominator-defined beat at the given ticks per quarter.
+int compute_ticks_per_beat(int time_sig_denominator, int time_division);
 /// Return exclusive end ticks and ticks per beat for successive meter sections.
 std::vector<Range> get_score_ticks_per_beat(const Score& score);
 
@@ -136,6 +139,8 @@ struct TrainingOptions {
 
 /// Base interface for encoding tick-based Symusic scores and MIDI files.
 class MusicTokenizer {
+    friend class MMM;
+
   public:
     virtual ~MusicTokenizer() = default;
     /// Quantize a copy of the input and filter unsupported events and instruments.
@@ -158,9 +163,7 @@ class MusicTokenizer {
     /// Return the effective settings copied at construction.
     const TokenizerConfig& config() const { return settings; }
     /// Whether all instruments share one stream.
-    bool one_token_stream() const {
-        return settings.use_programs && settings.one_token_stream_for_programs;
-    }
+    virtual bool one_token_stream() const { return combine_tracks(); }
     /// Read-only mapping from labels to base IDs in one field. Flat tokenizers use field zero.
     const auto& vocab(std::size_t field = 0) const {
         return fields.empty() && field == 0 ? vocabulary : fields.at(field).vocabulary;
@@ -204,8 +207,10 @@ class MusicTokenizer {
     /// indefinitely. Set sorted_times to false for unordered note offsets.
     static void adjust_time_to_tpb(std::span<int> times, const std::vector<Range>& sections,
                                    bool sorted_times = true);
-    /// Return bar and beat starts through the last onset.
-    static std::pair<std::vector<int>, std::vector<int>> split_ticks(const Score& score);
+    /// Return bar and denominator-defined beat starts through the last onset,
+    /// or up to the exclusive score end when only_notes_onsets is false.
+    static std::pair<std::vector<int>, std::vector<int>> split_ticks(
+        const Score& score, bool only_notes_onsets = true);
     const auto& attribute_controls() const { return attributes; }
     /// Convert between native events and the editable representation used by extensions.
     Event to_event(TokenEvent event) const;
@@ -241,6 +246,10 @@ class MusicTokenizer {
 
   protected:
     explicit MusicTokenizer(TokenizerConfig config);
+    /// Whether simultaneous events from different tracks share one timeline.
+    bool combine_tracks() const {
+        return settings.use_programs && settings.one_token_stream_for_programs;
+    }
     /// Subclasses overriding vocabulary or graph creation call initialize_vocabulary themselves.
     struct DeferInitialization {};
     virtual const char* name() const = 0;
@@ -257,14 +266,18 @@ class MusicTokenizer {
                                                      bool apply_model,
                                                      const ControlIndexes& indexes) const;
     virtual Graph create_token_types_graph() const;
+    void add_special_transitions(Graph& result) const;
     virtual void create_base_vocabulary();
     enum class Kind {
         Other,
         Family,
         Bar,
         BarEnd,
+        Beat,
+        Pattern,
         Position,
         TimeShift,
+        MicroTiming,
         NoteOff,
         DrumOff,
         Pitch,
@@ -290,8 +303,8 @@ class MusicTokenizer {
         Kind kind;
         int value = 0, extra = 0;
     };
-    TokenId add(std::string label, Kind kind, int value = 0, int extra = 0);
-    void add_note_tokens();
+    virtual TokenId add(std::string label, Kind kind, int value = 0, int extra = 0);
+    void add_note_tokens(bool include_durations = true);
     /// Maximum MIDILike note length in the current meter, or INT32_MAX if uncapped.
     int max_note_ticks(int ticks_per_beat) const;
     void add_time_shift_tokens(bool include_zero);
@@ -340,15 +353,93 @@ class MusicTokenizer {
     /// Finalize a stream of compound events using the selected vocabulary per column.
     void pack_rows(TokSequence& stream, const Events& events, bool ids_only) const;
 
+    /// Materialize a flat stream and optionally apply its learned model at split points.
+    void pack_flat(TokSequence& stream, const Events& timed, bool ids_only, bool apply_model,
+                   const std::vector<int>& bars, const std::vector<int>& beats) const;
+
   private:
     std::unordered_map<std::string, TokenId> vocabulary;
     void open_model(const std::string& source, std::size_t size, const std::vector<TokenId>& ids,
                     TrainingOptions options = {});
+    std::vector<TokSequence> encode_score(const Score& score, bool ids_only, bool apply_model,
+                                          bool prepared, const ControlIndexes& controls,
+                                          bool concatenate = true) const;
+    virtual std::size_t count_errors(std::span<const TokenId> ids) const;
+    void append_words(std::vector<TokenId>& ids, const TokSequence& stream, const Events& timed,
+                      const std::vector<int>& ticks) const;
     void compress(TokSequence& stream, const Events& timed, const std::vector<int>& ticks) const;
     std::string model_name;
     std::shared_ptr<void> learned;
     std::map<std::string, TokenId> model_vocab;
     std::vector<std::vector<TokenId>> expansions;
+};
+
+/// Encode all tracks in one stream of four-step beat patterns (BEAT).
+/// Each denominator-defined beat has four steps. Pattern digits encode silence
+/// (0), onset (1) and sustain (2). Pitches descend within each program block.
+/// Repeated programs retain separate tracks, including silent beats. Velocity
+/// is averaged across active steps and tempo and key changes move to bar starts.
+class BEAT : public MusicTokenizer {
+  public:
+    explicit BEAT(TokenizerConfig config = {});
+    /// Restore a saved BEAT tokenizer and its optional model.
+    static BEAT load(const std::filesystem::path& path);
+    /// Count invalid transitions and pitch codes in a base token stream.
+    std::size_t count_errors(std::span<const TokenId> ids) const override;
+
+  protected:
+    BEAT(TokenizerConfig config, DeferInitialization);
+    const char* name() const override { return "BEAT"; }
+    void create_base_vocabulary() override;
+    Graph create_token_types_graph() const override;
+    Events add_time_events(const Events& events, int) const override { return events; }
+    std::vector<TokSequence> score_to_tokens(const Score& score, bool ids_only, bool apply_model,
+                                             const ControlIndexes& indexes) const override;
+    Score tokens_to_score(const std::vector<TokSequence>& streams,
+                          const Programs& programs) const override;
+
+  private:
+    TokenId bar_id{}, beat_id{}, rest_id{}, pattern{};
+};
+
+/// Encode performances at a fixed ticks-per-quarter resolution. Each timed event
+/// can carry a signed MicroTiming offset from its quantized shift or bar position.
+class PerTok : public MusicTokenizer {
+  public:
+    struct Options {
+        int ticks_per_quarter;
+        bool use_microtiming = false;
+        double max_microtiming_shift = 0;
+        int num_microtiming_bins = 0;
+        bool use_position_toks = false;
+        bool operator==(const Options&) const = default;
+    };
+    PerTok(TokenizerConfig config, Options options);
+    const Options& options() const { return timing; }
+    /// Restore a PerTok tokenizer and its optional learned model.
+    static PerTok load(const std::filesystem::path& path);
+    /// Signed tick offsets from the earliest to the latest microtiming bin.
+    const auto& microtiming_tick_values() const { return offsets; }
+    /// Sorted unique tick locations, including zero, across all beat resolutions.
+    const auto& timeshift_tick_values() const { return durations; }
+    /// Smallest delta that emits a new time shift or position.
+    int min_timeshift() const { return durations.at(1) / 2; }
+
+  protected:
+    PerTok(TokenizerConfig config, Options options, DeferInitialization);
+    const char* name() const override { return "PerTok"; }
+    void create_base_vocabulary() override;
+    Events add_time_events(const Events& events, int tpq) const override;
+    Graph create_token_types_graph() const override;
+
+  private:
+    friend class MusicTokenizer;
+    bool timed_event(Kind kind) const;
+    TokenId nearest_duration(int ticks) const;
+    Options timing;
+    TokenId bar{}, position{};
+    std::vector<int> offsets;
+    std::vector<TokenId> offset_ids, duration_indices;
 };
 
 /// Represent notes by bar, position, pitch, optional velocity and duration (REMI).
@@ -407,6 +498,56 @@ class MIDILike : public MusicTokenizer {
 
   private:
     Options midi_options;
+};
+
+/// Encode each track independently with REMI, TSD or MIDILike, delimiting
+/// each part with Track_Start and Track_End. MMM concatenates the parts by
+/// default and reads global metadata from the first track during decoding.
+class MMM : public MusicTokenizer {
+  public:
+    enum class Base { REMI, TSD, MIDILike };
+    struct Options {
+        Base base_tokenizer;
+        REMI::Options remi{};
+        MIDILike::Options midi_like{};
+    };
+    MMM(TokenizerConfig config, Options options);
+    /// Parse the supported base name from a configuration or saved artifact.
+    static Base parse_base(const std::string& name);
+    /// Restore the base tokenizer, vocabulary and optional learned model.
+    static MMM load(const std::filesystem::path& path);
+    bool one_token_stream() const override { return true; }
+    /// The untrained tokenizer that supplies this MMM instance's timing and vocabulary.
+    /// Python returns an independent snapshot. Add tokens through MMM to update both vocabularies.
+    const MusicTokenizer& base_tokenizer() const { return *base; }
+    const char* base_name() const { return base->name(); }
+    /// Encode each track as its own delimited stream, optionally producing only IDs.
+    /// Python joins tracks by default. Pass concatenate_track_sequences=False to keep them separate.
+    std::vector<TokSequence> encode_tracks(const Score& score, bool apply_model = true,
+                                           bool no_preprocess_score = false,
+                                           const ControlIndexes& controls = {},
+                                           bool ids_only = false) const;
+    /// Split a sequence into base-ID tracks, optionally retaining the two delimiters.
+    std::vector<TokSequence> split_tokseq_per_track(const TokSequence& stream,
+                                                    bool keep_track_tokens = false) const;
+    /// Count invalid base tokens independently within each track.
+    std::size_t count_errors(std::span<const TokenId> ids) const override;
+
+  protected:
+    const char* name() const override { return "MMM"; }
+    TokenId add(std::string label, Kind kind, int value = 0, int extra = 0) override;
+    void sort_events(Events& events) const override;
+    Events add_time_events(const Events& events, int tpq) const override;
+    Score tokens_to_score(const std::vector<TokSequence>& streams,
+                          const Programs& programs) const override;
+
+  private:
+    friend class MusicTokenizer;
+    explicit MMM(std::unique_ptr<MusicTokenizer> tokenizer);
+    std::unique_ptr<MusicTokenizer> base;
+    TokenId start_id, end_id;
+    std::vector<std::pair<std::size_t, std::size_t>> track_ranges(
+        std::span<const TokenId> ids, bool keep) const;
 };
 
 /// Emit one relative time shift before every note, including simultaneous notes.

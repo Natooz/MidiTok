@@ -35,20 +35,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         if not isinstance(item, pytest.Function):
             continue
         name = item.originalname
-        if name == "test_saving_loading_tokenizer_config":
-            continue  # This test only uses TokenizerConfig.
         params = item.callspec.params if hasattr(item, "callspec") else {}
-        tokenizer = params.get("tokenization")
-        if "tok_params_set" in params:
-            tokenizer = params["tok_params_set"][0]
-        if name.startswith("test_beat_"):
-            tokenizer = "BEAT"
-        elif name == "test_pertok_microtiming_tick_values":
-            tokenizer = "PerTok"
         # Match only the absent API, so unrelated errors still fail.
-        if tokenizer in {"BEAT", "PerTok", "MMM"}:
-            feature = tokenizer
-        elif name == "test_augment_dataset":
+        if name == "test_augment_dataset":
             feature = "miditok.data_augmentation"
         elif name in {"test_from_pretrained_local", "test_autotokenizer"}:
             feature = "save_pretrained"
