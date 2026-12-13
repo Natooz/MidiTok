@@ -255,7 +255,7 @@ def test_preprocess(tokenization: str, file_path: Path) -> None:
     tokenizer = getattr(miditok, tokenization)(tok_config)
 
     # Preprocess original file, and once again on the already preprocessed file
-    score = Score(file_path)
+    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
     score_processed1 = tokenizer.preprocess_score(score)
     score_processed2 = tokenizer.preprocess_score(score_processed1)
 

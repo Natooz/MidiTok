@@ -94,17 +94,17 @@ jobs:
           python -m build -Ccmake.define.FETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
           python -m pip install dist/*.whl
           python -m pytest
-      - name: Run existing REMI tests against the installed wheel
+      - name: Run existing flat tokenizer tests against the installed wheel
         run: |
-          python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py -k 'REMI or preserve_commands'
+          python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py tests/test_toksequence.py -k 'REMI or TSD or MIDILike or preserve_commands or time_quantization_sections or test_toksequence'
           python -m pytest tests/test_train.py tests/test_saving_loading_config.py -k 'not pertok'
-      - name: Compare REMI with the 3.x reference on identical scores
+      - name: Compare flat tokenizers with the 3.x reference on identical scores
         if: runner.os == 'Linux' && matrix.python-version == '3.14'
         run: |
           python -m venv build/reference
           build/reference/bin/python -m pip install ./src pytest symusic==0.6.0
-          build/reference/bin/python -m tests.remi_parity build/parity
-          python -m tests.remi_parity build/parity
+          build/reference/bin/python -m tests.tokenizer_parity build/parity
+          python -m tests.tokenizer_parity build/parity
       - name: Check installed type information
         if: matrix.python-version == '3.14'
         run: |

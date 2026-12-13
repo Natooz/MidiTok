@@ -100,6 +100,22 @@ int main(int argc, char** argv) {
             throw std::runtime_error(label);
     if (extended.tokens_errors(stream) != 0 || extended.decode({stream}).note_count() != 4)
         throw std::runtime_error("Expressive sequence");
+    miditok::TSD tsd;
+    miditok::MIDILike midi({}, {.max_duration = std::array{1, 0, 8}});
+    miditok::Structured structured;
+    for (const miditok::MusicTokenizer* relative :
+         std::array<const miditok::MusicTokenizer*, 3>{&tsd, &midi, &structured}) {
+        const auto sequences = relative->encode(triad);
+        if (relative->encode_ids(triad).at(0).ids != sequences.at(0).ids ||
+            relative->tokens_errors(sequences.at(0)) != 0 ||
+            relative->decode(sequences).note_count() != 4)
+            throw std::runtime_error("Time shifts");
+    }
+    midi.save("midi_like.json");
+    if (miditok::MIDILike::load("midi_like.json").options().max_duration !=
+        midi.options().max_duration)
+        throw std::runtime_error("Maximum duration");
+
     Phrase custom;
     const miditok::MusicTokenizer& base = custom;
     if (base.encode_ids(triad).at(0).ids.at(0) != base.token_to_id("Phrase_Start"))

@@ -20,6 +20,8 @@ inline int tick(std::int64_t value) {
 }
 inline const Meter& meter_at(const Score& score, int time) {
     auto& changes = score.time_signatures;
+    if (changes.size() == 1 && time >= changes.front().time)
+        return changes.front();
     auto it = std::upper_bound(changes.begin(), changes.end(), time,
                                [](int t, const auto& ts) { return t < ts.time; });
     static const Meter common(0, 4, 4);
@@ -36,11 +38,25 @@ inline TokenId nearest(const std::vector<int>& bins, int value, int scale = 1) {
     if (bins.empty() || scale <= 0)
         throw std::invalid_argument(
             "Expected nonempty quantization bins and a positive tick scale");
+    // Duration bins usually begin with consecutive ticks 1, 2, ... .
+    if (scale == 1 && value > 0 && std::size_t(value) <= bins.size() && bins[value - 1] == value)
+        return value - 1;
     auto it = std::lower_bound(bins.begin(), bins.end(), value,
                                [scale](int bin, int x) { return bin * scale < x; });
     if (it == bins.end() || (it != bins.begin() && value - it[-1] * scale < *it * scale - value))
         --it;
     return static_cast<TokenId>(it - bins.begin());
+}
+// Greedily decompose long rests and shifts into available vocabulary entries.
+inline void append_time(Events& output, int& cursor, int until, int step,
+                        const std::vector<int>& bins, TokenId first) {
+    if (step <= 0)
+        throw std::invalid_argument("Invalid time grid");
+    while (until - cursor >= bins.front() * step) {
+        auto it = std::upper_bound(bins.begin(), bins.end(), (until - cursor) / step) - 1;
+        output.push_back({first + TokenId(it - bins.begin()), cursor, 0, until});
+        cursor += *it * step;
+    }
 }
 inline void sort_time(auto& events) {
     auto earlier = [](const auto& a, const auto& b) { return a.time < b.time; };

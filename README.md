@@ -1,8 +1,8 @@
 # MidiTok
 
-> **MidiTok 4 development branch** — The root package builds a C++20 REMI
-> alpha with Python bindings, Symusic ≥0.7 and optional native BPE, Unigram
-> and WordPiece models. See [build instructions and
+> **MidiTok 4 development branch** — The root package builds REMI, TSD,
+> MIDILike and Structured in C++20 with Python bindings, Symusic ≥0.7 and
+> optional native BPE, Unigram and WordPiece models. See [build instructions and
 > progress](PORTING.md) and the [native API](specs/cpp-api.md). The guide
 > below describes the 3.x release.
 

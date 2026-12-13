@@ -1,4 +1,4 @@
-"""Run the original REMI matrix across two installations using identical scores."""
+"""Compare tokenizer installations on identical scores."""
 
 from __future__ import annotations
 
@@ -20,11 +20,13 @@ from symusic import (
     Track,
 )
 
-from miditok import REMI, TokenizerConfig
+import miditok
+from miditok import MusicTokenizer, TokenizerConfig
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+TOKENIZERS = {"REMI", "TSD", "MIDILike", "Structured"}
 NATIVE = hasattr(Score, "read_midi")
 
 
@@ -71,7 +73,7 @@ def restore_score(data: dict[str, Any]) -> Score:
     )
 
 
-def fingerprints(tokenizer: REMI, score: Score) -> dict[str, str]:
+def fingerprints(tokenizer: MusicTokenizer, score: Score) -> dict[str, str]:
     """Hash each ID stream and decoded event family independently."""
     sequences = tokenizer.encode(score)
     streams = [sequences] if tokenizer.one_token_stream else sequences
@@ -118,10 +120,11 @@ def reference_cases(directory: Path) -> None:
                 json.dumps(score_data(score))
             )
         for index, (kind, params) in enumerate(options):
-            if kind != "REMI":
+            if kind not in TOKENIZERS:
                 continue
-            tokenizer = REMI(TokenizerConfig(**params))
+            tokenizer = getattr(miditok, kind)(TokenizerConfig(**params))
             case = {
+                "tokenizer": kind,
                 "config": tokenizer.config.to_dict(serialize=True),
                 "vocab": list(tokenizer.vocab),
                 "results": {
@@ -135,11 +138,14 @@ def reference_cases(directory: Path) -> None:
 def check_cases(directory: Path, cases: Iterable[Path]) -> None:
     """Check all saved cases against the installed native wheel."""
     scores = {}
-    count = 0
+    counts = {}
     failures = []
     for path in cases:
         case = json.loads(path.read_text())
-        tokenizer = REMI(TokenizerConfig._from_serialized(case["config"]))
+        kind = case["tokenizer"]
+        tokenizer = getattr(miditok, kind)(
+            TokenizerConfig._from_serialized(case["config"])
+        )
         assert list(tokenizer.vocab) == case["vocab"], path.name
         for filename, expected in case["results"].items():
             if filename not in scores:
@@ -153,9 +159,9 @@ def check_cases(directory: Path, cases: Iterable[Path]) -> None:
                     if expected.get(key) != actual.get(key)
                 ]
                 failures.append((path.name, filename, keys))
-            count += 1
-    assert count > 0
-    print(f"{count} REMI cases, {len(failures)} differences")
+            counts[kind] = counts.get(kind, 0) + 1
+    assert counts.keys() == TOKENIZERS
+    print(f"{counts} cases, {len(failures)} differences")
     assert not failures, failures[:10]
 
 

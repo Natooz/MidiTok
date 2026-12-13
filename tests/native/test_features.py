@@ -19,7 +19,7 @@ from symusic import (
     Track,
 )
 
-from miditok import REMI, Event, TokenizerConfig, TokSequence
+from miditok import REMI, TSD, Event, MIDILike, Structured, TokenizerConfig, TokSequence
 from miditok.attribute_controls import (
     AttributeControl,
     BarAttributeControl,
@@ -96,11 +96,18 @@ def test_musical_events() -> None:
 @pytest.mark.parametrize(
     ("model", "split"), [("BPE", "no"), ("Unigram", "beat"), ("WordPiece", "bar")]
 )
-def test_model(tmp_path: Path, model: str, split: Literal["bar", "beat", "no"]) -> None:
+@pytest.mark.parametrize("kind", [REMI, TSD, MIDILike, Structured])
+def test_model(
+    tmp_path: Path,
+    model: str,
+    split: Literal["bar", "beat", "no"],
+    kind: type[REMI | TSD | MIDILike | Structured],
+) -> None:
+    """Round-trip trained models and compressed sequences for every flat tokenizer."""
     from miditok import TokTrainingIterator
 
     path = Path(__file__).parents[1] / "MIDIs_one_track" / "POP909_008.mid"
-    tokenizer = REMI(TokenizerConfig(use_programs=True, encode_ids_split=split))
+    tokenizer = kind(TokenizerConfig(use_programs=True, encode_ids_split=split))
     base = tokenizer.encode(path, encode_ids=False)
     assert isinstance(base, TokSequence)
     size = len(tokenizer) + 64
@@ -128,7 +135,7 @@ def test_model(tmp_path: Path, model: str, split: Literal["bar", "beat", "no"]) 
     tokenizer.encode_token_ids(base)
     assert base.ids == encoded.ids
     tokenizer.save(tmp_path)
-    loaded = REMI(params=tmp_path)
+    loaded = kind(params=tmp_path)
     assert loaded == tokenizer
     assert loaded.encode(path) == encoded
     token_path = tmp_path / "tokens.json"
