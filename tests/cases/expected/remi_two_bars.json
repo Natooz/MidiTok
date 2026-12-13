@@ -1,0 +1,26 @@
+{
+  "vocab": [
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Bar_None", "Pitch_60", "Pitch_61",
+      "Pitch_62", "Velocity_63", "Velocity_127", "Duration_0.1.2", "Duration_1.0.2",
+      "Duration_1.1.2", "Duration_2.0.2", "Position_0", "Position_1", "Position_2", "Position_3",
+      "Position_4", "Position_5", "Position_6", "Position_7"
+    ]
+  ],
+  "ids": [[4, 14, 5, 8, 11, 4, 15, 7, 9, 10]],
+  "decoded": {
+    "tpq": 2,
+    "tempos": [[0, 500000]],
+    "meters": [[0, 4, 4]],
+    "keys": [],
+    "tracks": [
+      {
+        "program": 0,
+        "is_drum": false,
+        "notes": [[0, 2, 60, 63], [9, 1, 62, 127]],
+        "controls": [],
+        "bends": []
+      }
+    ]
+  }
+}

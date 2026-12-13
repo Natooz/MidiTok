@@ -143,23 +143,4 @@ Events PerTok::add_time_events(const Events& events, int tpq) const {
     return result;
 }
 
-Graph PerTok::create_token_types_graph() const {
-    auto result = MusicTokenizer::create_token_types_graph();
-    // A bar may be empty or begin directly with a note. A per-track program header
-    // precedes all timed events and carries no offset.
-    for (const auto& [type, ids] : type_ids) {
-        const auto kind = tokens[ids.front()].kind;
-        if (kind != Kind::Velocity && kind != Kind::Duration && kind != Kind::MicroTiming &&
-            kind != Kind::Other)
-            result["Bar"].insert(type);
-        if (timing.use_microtiming && timed_event(kind)) {
-            auto& next = result[type];
-            result["MicroTiming"].insert(next.begin(), next.end());
-            next = {"MicroTiming"};
-        }
-    }
-    if (settings.program_changes && !combine_tracks())
-        result["Program"] = result["Bar"];
-    return result;
-}
 } // namespace miditok

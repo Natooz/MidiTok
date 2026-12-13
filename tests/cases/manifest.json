@@ -1,0 +1,87 @@
+{
+  "remi_two_bars": {
+    "tokenizer": "REMI",
+    "config": "configs/compact.json",
+    "score": "scores/two_bars.json",
+    "invalid": {"ids": [15, 14], "error_rate": 0.5}
+  },
+  "remi_pop909": {
+    "tokenizer": "REMI",
+    "midi": "../MIDIs_one_track/POP909_008.mid"
+  },
+  "remi_bpe": {
+    "tokenizer": "REMI",
+    "score": "scores/two_bars.json",
+    "model": "two_bars_bpe.json",
+    "expected": "remi_two_bars",
+    "learned_ids": [[28, 29]]
+  },
+  "remi_wordpiece": {
+    "tokenizer": "REMI",
+    "score": "scores/two_bars.json",
+    "model": "two_bars_wordpiece.json",
+    "expected": "remi_two_bars",
+    "learned_ids": [[22, 28, 27]]
+  },
+  "remi_unigram": {
+    "tokenizer": "REMI",
+    "score": "scores/two_bars.json",
+    "model": "two_bars_unigram.json",
+    "expected": "remi_two_bars",
+    "learned_ids": [[11, 22, 7, 6, 4, 10, 5, 8, 9]]
+  },
+  "beat_repeated_program": {
+    "tokenizer": "BEAT",
+    "config": "configs/beat.json",
+    "score": "scores/meter_change.json"
+  },
+  "tsd_two_streams": {
+    "tokenizer": "TSD",
+    "config": "configs/compact.json",
+    "score": "scores/duet.json"
+  },
+  "midilike_note_off": {
+    "tokenizer": "MIDILike",
+    "config": "configs/compact.json",
+    "score": "scores/two_bars.json"
+  },
+  "structured_gaps": {
+    "tokenizer": "Structured",
+    "config": "configs/compact.json",
+    "score": "scores/two_bars.json"
+  },
+  "mmm_tracks": {
+    "tokenizer": "MMM",
+    "config": "configs/programs.json",
+    "options": {"base_tokenizer": "TSD"},
+    "score": "scores/duet.json"
+  },
+  "pertok_offsets": {
+    "tokenizer": "PerTok",
+    "config": "configs/compact.json",
+    "options": {
+      "ticks_per_quarter": 120,
+      "use_microtiming": true,
+      "max_microtiming_shift": 0.125,
+      "num_microtiming_bins": 30
+    },
+    "score": "scores/performance.json"
+  },
+  "cpword_duet": {
+    "tokenizer": "CPWord",
+    "config": "configs/programs.json",
+    "score": "scores/duet.json"
+  },
+  "octuple_bars": {
+    "tokenizer": "Octuple",
+    "config": "configs/programs.json",
+    "options": {"max_bar_embedding": 4},
+    "score": "scores/duet.json"
+  },
+  "mumidi_ragged": {
+    "tokenizer": "MuMIDI",
+    "config": "configs/programs.json",
+    "options": {"max_bar_embedding": 4},
+    "score": "scores/duet.json"
+  }
+}

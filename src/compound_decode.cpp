@@ -139,37 +139,6 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
     return score;
 }
 
-Graph CompoundTokenizer::create_token_types_graph() const {
-    if (format == Format::Octuple)
-        return {};
-    Graph result{{"Bar", {"Bar", "Position"}}, {"Pitch", {"Pitch", "Bar", "Position"}}};
-    if (variable_width) {
-        result["Position"] = {"Program"};
-        result["Program"] = {"Pitch", "PitchDrum"};
-        result["Pitch"].insert("Program");
-        result["PitchDrum"] = {"PitchDrum", "Bar", "Position", "Program"};
-        if (settings.use_chords) {
-            result["Program"].insert("Chord");
-            result["Chord"] = {"Pitch"};
-        }
-    } else {
-        result["Position"] = {"Pitch"};
-        if (settings.use_rests) {
-            result["Rest"] = {"Rest", "Position", "Bar"};
-            result["Pitch"].insert("Rest");
-        }
-        if (settings.use_tempos)
-            result["Position"].insert(result["Pitch"].begin(), result["Pitch"].end());
-        if (settings.use_pitchdrum_tokens) {
-            result["PitchDrum"] = result["Pitch"];
-            for (auto& [type, next] : result)
-                if (next.contains("Pitch"))
-                    next.insert("PitchDrum");
-        }
-    }
-    return result;
-}
-
 double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
     if (input.ids.empty() && (!input.tokens.empty() || !input.events.empty())) {
         auto seq = input;
@@ -181,7 +150,6 @@ double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
     std::size_t errors = 0;
     int previous_bar = -1, previous_pos = -1, program = 0;
     std::set<Range> pitches;
-    std::string previous;
     const bool cp = format == Format::CPWord;
     for (std::size_t i = 0; i < input.size(); ++i) {
         const auto row = input.row(i);
@@ -215,12 +183,8 @@ double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
             previous_bar = bar_id;
             previous_pos = pos;
         } else {
-            const std::string& label = id_to_token(row[main], main);
-            auto type = label.substr(0, label.find('_'));
-            invalid = !graph.contains(type) ||
-                      (!previous.empty() &&
-                       (!graph.contains(previous) || !graph.at(previous).contains(type)));
-            previous = type;
+            // A CPWord row cannot use Ignore_None for its main event.
+            invalid = event.kind == Kind::Other;
             if (event.kind == Kind::Bar || event.kind == Kind::Rest) {
                 previous_pos = -1;
                 if (event.kind == Kind::Bar)

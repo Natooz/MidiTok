@@ -241,52 +241,20 @@ Score BEAT::tokens_to_score(const std::vector<TokSequence>& streams, const Progr
     return score;
 }
 
-Graph BEAT::create_token_types_graph() const {
-    Graph result{{"Beat", {"Program", "Rest"}},
-                 {"Rest", {"Beat", "Bar", "Program"}},
-                 {"Program", {"Rest", "Pitch"}},
-                 {"Pitch", {"Pattern"}}};
-    if (settings.use_velocities)
-        result["Pattern"] = {"Velocity"};
-    auto& next = result[settings.use_velocities ? "Velocity" : "Pattern"];
-    next = {"Beat", "Bar", "Program", "Pitch"};
-    if (settings.use_pitchdrum_tokens) {
-        next.insert("PitchDrum");
-        result["Program"].insert("PitchDrum");
-        result["PitchDrum"] = {"Pattern"};
-    }
-    // Metadata always follows a bar in time signature, tempo, key order.
-    std::set<std::string> globals{"Beat"};
-    for (auto type : {"KeySig", "Tempo", "TimeSig"})
-        if (type_ids.contains(type)) {
-            globals.insert(type);
-            result[type] = globals;
-        }
-    result["Bar"] = globals;
-    add_special_transitions(result);
-    return result;
-}
-
 std::size_t BEAT::count_errors(std::span<const TokenId> ids) const {
     std::size_t errors = 0;
     std::optional<int> previous_pitch;
-    std::string previous;
     for (auto id : ids) {
-        const auto& label = labels.at(id);
-        const auto type = label.substr(0, label.find('_'));
-        bool invalid =
-            !previous.empty() && (!graph.contains(previous) || !graph.at(previous).contains(type));
-        const auto [kind, value, extra] = tokens[id];
+        const auto [kind, value, extra] = tokens.at(id);
         if (kind == Kind::Bar || kind == Kind::Beat || kind == Kind::Program)
             previous_pitch.reset();
         else if (kind == Kind::Pitch || kind == Kind::Drum) {
             const bool relative = kind == Kind::Pitch && previous_pitch.has_value();
             const auto current = relative ? *previous_pitch - value : value;
-            invalid |= current < 0 || current > 127 || (relative && value == 0);
+            if (current < 0 || current > 127 || (relative && value == 0))
+                ++errors;
             previous_pitch = current;
         }
-        errors += invalid;
-        previous = type;
     }
     return errors;
 }

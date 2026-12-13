@@ -31,7 +31,8 @@ Symusic 0.7 checkout with its submodules initialized. Omit the source override
 to let CMake find an installed Symusic package or fetch the pinned commit.
 The default build requires no Python, Doxygen, Rust or ABC tools. CMake
 locates the nlohmann/json headers or downloads them. For offline builds pass
-`-DNLOHMANN_JSON_INCLUDE_DIR=/path/to/include`.
+`-DNLOHMANN_JSON_INCLUDE_DIR=/path/to/include` when configuring both the
+library and the C++ tests.
 Add `-DMIDITOK_WITH_MODELS=ON` to enable BPE, Unigram and WordPiece with
 Hugging Face Tokenizers. This build requires a stable Rust toolchain and
 Cargo. The installed CMake target links the model library automatically.
@@ -97,28 +98,44 @@ when decoding ambiguous raw IDs that could also be base IDs.
 
 ## Shared C++ and Python test cases
 
-The [C++ consumer](tests/cpp/consumer.cpp) already tests the installed library
-through CTest. Extend it with a separate case runner that links only the public
-C++ target and reads the same inputs and expected results as pytest.
+The [manifest](tests/cases/manifest.json) drives the [CTest executable](tests/cpp/shared_cases.cpp)
+and the [wheel tests](tests/native/test_shared_cases.py). Both construct their
+own tokenizers and scores. Run one case by its manifest name with the wheel
+environment active and the standalone build above installed.
 
-- [ ] Start with the two-bar REMI example, `POP909_008.mid` and a BEAT case
-  with two tracks sharing a program. Give each case a stable name, a relative
-  MIDI path or explicit score events, a tokenizer name, a config JSON path,
-  tokenizer-specific options and expected results. Reuse the repository MIDI
-  files and the score fields from [the parity tests](tests/tokenizer_parity.py).
-- [ ] Check in small, reviewed expectations from the 3.x reference or hand
-  calculations. Store ordered vocabulary, per-stream base IDs, row boundaries
-  and decoded events. Keep reader-dependent MIDI cases separate from identical
-  in-memory scores. Regenerate expectations only as an explicit maintenance step.
-- [ ] Parameterize pytest and register CTest cases from the same manifest.
-  Construct the tokenizer independently via each public API. Compare
-  `encode`, `encode_ids`, `tokens_errors`, decoding the expected IDs and
-  save/load. Report the case name, stream and first differing token or event.
-- [ ] Run CTest against the installed C++ library without Python, in both
-  base and model-enabled builds. Run the same cases against the wheel in the
-  test job. Keep Python-specific NumPy, subclass, Hub and PyTorch checks in pytest.
-- [ ] Expand coverage across tokenizers, including variable-width MuMIDI rows,
-  meter changes, malformed streams and fixed trained-model fixtures.
+```sh
+ctest --test-dir build/consumer -C Release -R shared.beat_repeated_program --output-on-failure
+python -m pytest tests/native/test_shared_cases.py -k beat_repeated_program
+```
+
+- [x] Share the two-bar REMI example, `POP909_008.mid` and a BEAT score with
+  two tracks sharing a program across a 4/4 to 6/8 change.
+- [x] Record vocabulary order, per-stream IDs, row boundaries and decoded
+  events from the 3.x reference. Keep MIDI reader coverage separate from
+  in-memory scores.
+- [x] Check `encode`, `encode_ids`, `tokens_errors` and decoding the expected
+  IDs before and after tokenizer save/load. Report the first differing step
+  or event within each case.
+- [x] Test the installed C++ library without Python and run the same cases
+  against the wheel. The base build runs 11 cases. Model-enabled builds run
+  all 14 cases.
+- [x] Cover all ten tokenizers, including variable-width MuMIDI rows,
+  signed PerTok offsets, multiple TSD streams and a malformed REMI stream.
+
+To add a case, use paths relative to the manifest. Supply a MIDI path or
+[score events](tests/tokenizer_parity.py), shared config overrides and any
+tokenizer-specific options. Capture `expected/<name>.json` separately with
+3.x. List each vocabulary in ID order and each stream in time order, with
+one nested array per compound step. Review changes to these files explicitly.
+The runners only read them.
+
+The fixed [BPE](tests/cases/two_bars_bpe.json),
+[WordPiece](tests/cases/two_bars_wordpiece.json) and
+[Unigram](tests/cases/two_bars_unigram.json) artifacts use the 4.x format.
+They were trained on the two-bar REMI sequence with a target vocabulary of
+30. WordPiece and Unigram also saw a variant with first pitch 61. The tests
+load the models without retraining, check their learned IDs and reuse the
+3.x base IDs and decoded score.
 
 ## Compatibility baseline
 
@@ -221,8 +238,8 @@ python -m pytest tests/native
 ### Remaining cases
 
 With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,731
-shared cases and 104 native Python API tests. The four skips cover the live
-Hub round trip and three unsplit WordPiece cases.
+compatibility cases and 119 native Python API tests. The four skips cover
+the live Hub round trip and three unsplit WordPiece cases.
 
 - [ ] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
   This writes to the private `Natooz/MidiTok-tests` repository.
@@ -239,7 +256,8 @@ on the same in-memory score to isolate changes in file parsing.
   special tokens, flat streams and token error checks used by REMI.
 - [x] Match the original base REMI MIDI matrix, including multitrack and
   program changes. Run the existing controller and meter-change tests.
-- [ ] Check malformed streams and custom transition graphs against 3.x.
+- [x] Limit token error checks to musical data and compound row structure.
+- [ ] Compare malformed timing, note and compound row cases against 3.x.
 - [ ] Check decoded track names against the General MIDI instrument table.
   The current score comparisons cover programs and drum flags but omit names.
 - [x] Port TSD, MIDILike and Structured.
@@ -276,8 +294,9 @@ on the same in-memory score to isolate changes in file parsing.
 - [x] Add optional Hugging Face Tokenizers support behind a private C ABI.
   Cover BPE, Unigram and WordPiece training, retraining and inference from
   files and the Python training iterator. The 3.x tests skip unsplit WordPiece.
-- [ ] Add fixed learned-model fixtures, check custom trainer options and
-  measure memory on large corpora. Training currently buffers the base IDs.
+- [x] Check fixed BPE, Unigram and WordPiece models against both public APIs.
+- [ ] Check custom trainer options and measure memory on large corpora.
+  Training currently buffers the base IDs.
 - [ ] Add optional C++ ABC file conversion through the Symusic companion tools'
   framed pipe protocol. Use `symusic[abc]` in Python. Test both routes and
   converter failures.

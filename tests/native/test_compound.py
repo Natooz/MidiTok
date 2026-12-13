@@ -155,6 +155,10 @@ def test_empty_and_malformed_rows() -> None:
         tokenizer.decode([[1, 2]])
     assert tokenizer.tokens_errors(TokSequence(ids=[[0] * 8])) == 1
 
+    cpword = CPWord(TokenizerConfig(use_programs=True))
+    empty_metric = ["Family_Metric"] + ["Ignore_None"] * (len(cpword.vocab) - 1)
+    assert cpword.tokens_errors(TokSequence(tokens=[empty_metric])) == 1
+
 
 def test_mumidi_override(score: Score[Tick]) -> None:
     """Preserve positional placeholders across a Python stage override."""

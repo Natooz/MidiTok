@@ -16,7 +16,6 @@ std::vector<int> TokenizerConfig::all_programs() {
 void MusicTokenizer::initialize_vocabulary() {
     create_base_vocabulary();
     add_attributes();
-    graph = create_token_types_graph();
 }
 
 TokenId MusicTokenizer::add(std::string label, Kind kind, int value, int extra) {

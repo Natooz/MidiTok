@@ -214,9 +214,7 @@ def adapt_ref_score_before_tokenize(score: Score, tokenizer: MusicTokenizer) -> 
         ):
             miditok.utils.merge_same_program_tracks(score.tracks)
 
-        # If a max_duration is provided, we clip the durations of the notes before
-        # tokenizing, otherwise these notes will be tokenized with durations > to this
-        # limit, which would yield errors when checking TSE.
+        # Clip notes before tokenization to respect the configured release limit.
         if "max_duration" in tokenizer.config.additional_params:
             max_durations = np.array(
                 [
@@ -671,13 +669,12 @@ def tokenize_and_check_equals(
         use_time_ranges=use_time_ranges,
     )
 
-    # Checks types and values conformity following the rules
-    err_tse = tokenizer.tokens_errors(tokens)
-    if isinstance(err_tse, list):
-        err_tse = sum(err_tse)
-    if err_tse != 0.0:
+    error_rates = tokenizer.tokens_errors(tokens)
+    if not isinstance(error_rates, list):
+        error_rates = [error_rates]
+    if any(error_rates):
         scores_equals = False
-        print(f"{log_prefix} Validation of tokens types / values successions failed")
+        print(f"{log_prefix} Token validation failed with error rates {error_rates}")
 
     return score_decoded, score, not scores_equals
 
