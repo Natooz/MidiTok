@@ -30,6 +30,8 @@ nb::object python_score(const Score& score) {
 
 // Hold the exporting capsules until Symusic has copied the whole score.
 Score read_score(nb::handle input) {
+    if (nb::hasattr(input, "instruments") && nb::hasattr(input, "ticks_per_beat"))
+        return read_score(nb::module_::import_("miditok.utils").attr("miditoolkit_to_symusic")(input));
     if (!nb::hasattr(input, "__arrow_c_array__")) {
         auto path = nb::cast<std::filesystem::path>(input);
         if (path.extension() == ".abc" || path.extension() == ".ABC")
@@ -187,6 +189,8 @@ nb::object encode(const MusicTokenizer& tokenizer, nb::handle input, bool ids_on
 
 Streams read_streams(const MusicTokenizer& tokenizer, nb::object tokens, bool timing = false) {
     const auto width = tokenizer.row_width();
+    if (nb::hasattr(tokens, "detach"))
+        tokens = nb::module_::import_("miditok.utils").attr("convert_ids_tensors_to_list")(tokens);
     // Disambiguate a single matrix from a list of tracks by inspecting the next dimension.
     bool single = nb::hasattr(tokens, "ids");
     if (!single && nb::len(tokens) && !nb::hasattr(tokens[0], "ids")) {
@@ -620,6 +624,14 @@ template <class Base> struct PyTokenizer : Base, PythonHooks {
         return editable(*this, timed);
     }
 };
+/// Accept a beat.position.resolution string or three integers.
+std::array<int, 3> read_duration(nb::object value) {
+    if (nb::isinstance<nb::str>(value)) {
+        auto builtins = nb::module_::import_("builtins");
+        value = nb::list(builtins.attr("map")(builtins.attr("int"), value.attr("split")(".")));
+    }
+    return nb::cast<std::array<int, 3>>(value);
+}
 /// Restore an artifact or translate Python options before C++ construction.
 template <class Tokenizer> Tokenizer make_tokenizer(nb::object config, nb::object params) {
     if (!params.is_none())
@@ -629,12 +641,8 @@ template <class Tokenizer> Tokenizer make_tokenizer(nb::object config, nb::objec
         MIDILike::Options options;
         if (!config.is_none()) {
             nb::object value = config.attr("additional_params").attr("get")("max_duration");
-            if (nb::isinstance<nb::str>(value)) {
-                auto builtins = nb::module_::import_("builtins");
-                value =
-                    nb::list(builtins.attr("map")(builtins.attr("int"), value.attr("split")(".")));
-            }
-            options.max_duration = nb::cast<std::optional<std::array<int, 3>>>(value);
+            if (!value.is_none())
+                options.max_duration = read_duration(value);
         }
         return MIDILike(std::move(settings), options);
     }
@@ -709,6 +717,54 @@ NB_MODULE(_core, m) {
                                   nb::capsule(&batch.array.value, "arrow_array"));
         });
 
+    m.def("_merge_tracks", [](nb::object input, bool effects, bool by_program) {
+        auto score = read_score(input);
+        merge_tracks(score, effects, by_program);
+        return python_score(score);
+    }, "score"_a, "effects"_a, "by_program"_a);
+    m.def("_fix_offsets_overlapping_notes", [](nb::object input) {
+        auto score = read_score(input);
+        fix_offsets_overlapping_notes(score.tracks.at(0));
+        return python_score(score);
+    });
+    m.def("_remove_duplicated_notes", [](nb::object input, bool consider_duration) {
+        auto score = read_score(input);
+        remove_duplicated_notes(score.tracks.at(0), consider_duration);
+        return python_score(score);
+    });
+    m.def("_get_score_ticks_per_beat", [](nb::object score) {
+        return get_score_ticks_per_beat(read_score(score));
+    });
+    m.def("num_bar_pos", [](const std::vector<TokenId>& ids, TokenId bar,
+                            const std::vector<TokenId>& positions) {
+        return num_bar_pos(ids, bar, {positions.begin(), positions.end()});
+    }, "seq"_a, "bar_token_id"_a, "position_tokens_ids"_a,
+          "Return the bar count and zero-based position within the last bar.");
+    m.def("get_num_notes_per_bar", [](nb::object input, bool independent) {
+        nb::list result;
+        for (auto& row : get_num_notes_per_bar(read_score(input), independent))
+            result.append(independent ? nb::cast(row) : nb::cast(row.front()));
+        return result;
+    }, "score"_a, "tracks_indep"_a = false, "Count note onsets per bar, optionally by track.");
+    m.def("split_score_per_beats", [](nb::object input, int maximum, int minimum) {
+        nb::list result;
+        for (auto& chunk : split_score_per_beats(read_score(input), maximum, minimum))
+            result.append(python_score(chunk));
+        return result;
+    }, "score"_a, "max_num_beats"_a, "min_num_beats"_a = 1,
+    "Split into scores with local time origins at beat boundaries.");
+    m.def("split_score_per_tracks", [](nb::object input) {
+        nb::list result;
+        for (auto& part : split_score_per_tracks(read_score(input)))
+            result.append(python_score(part));
+        return result;
+    }, "score"_a, "Return one score per track including global events.");
+    m.def("_merge_scores", [](nb::iterable inputs, std::optional<std::vector<int>> offsets) {
+        std::vector<Score> scores;
+        for (auto input : inputs)
+            scores.push_back(read_score(input));
+        return python_score(merge_scores(std::move(scores), offsets));
+    });
     m.def("_split_ticks",
           [](nb::object score) { return MusicTokenizer::split_ticks(read_score(score)); });
     nb::class_<MusicTokenizer, PyTokenizer<REMI>>(m, "MusicTokenizer", docs::MusicTokenizer)
@@ -801,6 +857,7 @@ NB_MODULE(_core, m) {
             "__call__",
             [](nb::object self, nb::object obj, nb::args args, nb::kwargs kwargs) {
                 const bool is_score = nb::hasattr(obj, "__arrow_c_array__") ||
+                                      nb::hasattr(obj, "instruments") ||
                                       nb::isinstance<nb::str>(obj) ||
                                       nb::hasattr(obj, "__fspath__");
                 return self.attr(is_score ? "encode" : "decode")(obj, *args, **kwargs);
@@ -852,6 +909,13 @@ NB_MODULE(_core, m) {
                      nb::sig("def config(self) -> TokenizerConfig"))
         .def_prop_ro("time_division", &MusicTokenizer::time_division)
         .def_prop_ro("tokens_types_graph", &MusicTokenizer::tokens_types_graph)
+        .def_prop_ro("_note_on_off", &MusicTokenizer::uses_note_on_off,
+                     docs::MusicTokenizer_uses_note_on_off)
+        .def_prop_ro("default_tempo", &MusicTokenizer::initial_tempo,
+                     docs::MusicTokenizer_initial_tempo)
+        .def_static("_time_token_to_ticks", [](nb::object duration, int ticks_per_beat) {
+            return MusicTokenizer::time_token_to_ticks(read_duration(duration), ticks_per_beat);
+        }, "token_duration"_a, "ticks_per_beat"_a, docs::MusicTokenizer_time_token_to_ticks)
         .def_prop_ro("velocities", &MusicTokenizer::velocity_bins)
         .def_prop_ro("tempos", &MusicTokenizer::tempo_bins)
         .def_prop_ro("pitch_bends", &MusicTokenizer::bend_bins)
@@ -1031,6 +1095,24 @@ NB_MODULE(_core, m) {
                              result[byte_values({id}, true)] = label;
                          return result;
                      })
+        .def("tokenize_dataset", [](const MusicTokenizer& self, nb::object input,
+                                     const std::filesystem::path& output, bool overwrite,
+                                     std::optional<bool> programs, int parallel_workers_size) {
+            if (parallel_workers_size != 1)
+                throw nb::value_error("Only serial dataset tokenization is currently available");
+            std::vector<std::filesystem::path> paths;
+            if (nb::isinstance<nb::str>(input) || nb::hasattr(input, "__fspath__"))
+                paths.push_back(nb::cast<std::filesystem::path>(input));
+            else
+                paths = nb::cast<std::vector<std::filesystem::path>>(input);
+            nb::gil_scoped_release release;
+            self.tokenize_dataset(paths, output, overwrite, programs);
+        }, "files_paths"_a, "out_dir"_a, "overwrite_mode"_a = true, nb::kw_only(),
+        "save_programs"_a = nb::none(), "parallel_workers_size"_a = 1,
+        docs::MusicTokenizer_tokenize_dataset,
+        nb::sig("def tokenize_dataset(self, files_paths: str | PathLike[str] | Sequence[str | PathLike[str]], "
+                "out_dir: str | PathLike[str], overwrite_mode: bool = True, *, save_programs: bool | None = None, "
+                "parallel_workers_size: int = 1) -> None"))
         .def("save", &MusicTokenizer::save, "out_path"_a, docs::MusicTokenizer_save)
         .def(
             "save_tokens",

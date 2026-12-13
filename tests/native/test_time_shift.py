@@ -121,3 +121,40 @@ def test_duration_limit(maximum: str | tuple[int, int, int], tmp_path: Path) -> 
         assert restored.tokens_errors(sequence) == 1 / len(tokens)
         score = restored.decode(sequence)
         assert score.tracks[0].notes[0].duration == score.tpq
+
+
+def test_release_tokens_and_duration_units() -> None:
+    """Expose the release policy and interpret time tokens in the supplied meter."""
+    assert not TSD()._note_on_off
+    tokenizer = MIDILike()
+    assert tokenizer._note_on_off
+    assert tokenizer._time_token_to_ticks((1, 2, 4), 480) == 720
+    assert tokenizer._time_token_to_ticks("1.2.4", 240) == 360
+    with pytest.raises(ValueError, match="resolution"):
+        tokenizer._time_token_to_ticks((1, 0, 0), 480)
+
+
+def test_dataset_outputs(tmp_path: Path) -> None:
+    """Verify relative paths, per-track program metadata and non-overwriting saves."""
+    tokenizer = TSD()
+    score = Score(tpq=480, tracks=[Track(program=24, notes=[Note(0, 120, 60, 80)])])
+    source = tmp_path / "source"
+    paths = [source / folder / "example.mid" for folder in ("first", "second")]
+    for path in paths:
+        path.parent.mkdir(parents=True)
+        score.write_midi(path)
+    output = tmp_path / "tokens"
+    tokenizer.tokenize_dataset(paths, output)
+    tokenizer.tokenize_dataset(
+        source, output, overwrite_mode=False, save_programs=False
+    )
+    for path in paths:
+        original = output / path.parent.name / "example.json"
+        duplicate = original.with_name("example_1.json")
+        metadata = tokenizer.load_tokens(original, raw=True)
+        assert isinstance(metadata, dict)
+        assert metadata["programs"] == [[24, False]]
+        duplicate_data = tokenizer.load_tokens(duplicate, raw=True)
+        assert isinstance(duplicate_data, dict)
+        assert "programs" not in duplicate_data
+        assert tokenizer.load_tokens(duplicate) == tokenizer.encode(path)

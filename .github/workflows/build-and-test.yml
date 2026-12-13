@@ -1,0 +1,106 @@
+name: Build and test
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      python-version:
+        required: true
+        type: string
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  WHEEL_ARTIFACT: wheels-${{ inputs.os }}-py${{ inputs.python-version }}
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - uses: actions/checkout@v7
+        with:
+          repository: Yikai-Liao/symusic
+          ref: 496fca49e8244cd92d06c62f16719bad51a9bd36
+          path: build/symusic
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test standalone C++ consumer
+        if: inputs.python-version == '3.10' || runner.os == 'Linux'
+        run: |
+          python -m pip install nlohmann-json==3.12.0
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
+            -DNLOHMANN_JSON_INCLUDE_DIR="$(python -c 'import nlohmann_json; print(nlohmann_json.get_include())')" \
+            -DMIDITOK_WITH_MODELS=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }} \
+            -DFETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
+          cmake --build build/native --config Release --parallel 3
+          cmake --install build/native --config Release --prefix build/prefix
+          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build/prefix"
+          cmake --build build/consumer --config Release
+          ctest --test-dir build/consumer -C Release --output-on-failure
+
+      - name: Install Doxygen
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y doxygen ;;
+            macOS) brew install doxygen ;;
+            Windows) choco install doxygen.install -y
+              echo 'C:\Program Files\doxygen\bin' >> "$GITHUB_PATH" ;;
+          esac
+
+      - name: Build MidiTok and Symusic wheels
+        run: |
+          python -m pip install build
+          python -m pip wheel --no-deps --wheel-dir dist ./build/symusic ./build/symusic/packages/symusic-abc
+          python -m build -Ccmake.define.FETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.WHEEL_ARTIFACT }}
+          path: dist/*.whl
+          if-no-files-found: error
+          overwrite: true
+
+  test:
+    needs: build
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.WHEEL_ARTIFACT }}
+          path: dist
+
+      - name: Install built wheels and test dependencies
+        run: |
+          miditok=(dist/miditok-*.whl)
+          python -m pip install dist/symusic-*.whl dist/symusic_abc-*.whl "${miditok[0]}[tests]"
+          python -c "import miditok._core as core; print(core.__file__)"
+      - name: Test native Python APIs
+        run: python -m pytest tests/native
+      - name: Run the complete 3.x suite against the installed wheel
+        run: python -m pytest tests --ignore=tests/native -q -rfEs
+      - name: Compare tokenizers with the 3.x reference on identical scores
+        if: runner.os == 'Linux' && inputs.python-version == '3.14'
+        run: |
+          python -m venv build/reference
+          build/reference/bin/python -m pip install ./src pytest symusic==0.6.0
+          build/reference/bin/python -m tests.tokenizer_parity build/parity
+          python -m tests.tokenizer_parity build/parity
+      - name: Check installed type information
+        if: inputs.python-version == '3.14'
+        run: |
+          python -m pip install ty
+          ty check --python "$(python -c 'import sys; print(sys.executable)')"

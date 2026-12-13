@@ -1,5 +1,10 @@
 """Tokenize Symusic scores and MIDI files with the native MidiTok library."""
 
+from __future__ import annotations
+
+from importlib import import_module
+from typing import TYPE_CHECKING
+
 from ._core import (
     REMI,
     TSD,
@@ -14,6 +19,12 @@ from .classes import TokenizerConfig
 from .sequence import Event, TokSequence
 from .tokenizer_training_iterator import TokTrainingIterator
 
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from . import midi_tokenizer as midi_tokenizer
+    from . import utils
+
 __all__ = [
     "REMI",
     "TSD",
@@ -27,4 +38,13 @@ __all__ = [
     "TokSequence",
     "TokTrainingIterator",
     "TokenizerConfig",
+    "utils",
 ]
+
+
+def __getattr__(name: str) -> ModuleType:
+    """Defer NumPy and Symusic imports so stub generation can load the extension."""
+    if name in {"utils", "midi_tokenizer"}:
+        return import_module(f".{name}", __name__)
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)

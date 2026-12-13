@@ -3,12 +3,18 @@
 
 namespace miditok {
 using namespace detail;
+int MusicTokenizer::time_token_to_ticks(std::array<int, 3> duration, int ticks_per_beat) {
+    auto [beats, pos, res] = duration;
+    if (res <= 0)
+        throw std::invalid_argument("Duration resolution must be positive");
+    return tick(std::int64_t(beats) * ticks_per_beat + std::int64_t(pos) * ticks_per_beat / res);
+}
+
 int MusicTokenizer::max_note_ticks(int ticks_per_beat) const {
     const auto* midi = dynamic_cast<const MIDILike*>(this);
     if (!midi || !midi->options().max_duration)
         return INT32_MAX;
-    auto [beats, pos, res] = *midi->options().max_duration;
-    return tick(std::int64_t(beats) * ticks_per_beat + std::int64_t(pos) * ticks_per_beat / res);
+    return time_token_to_ticks(*midi->options().max_duration, ticks_per_beat);
 }
 
 Score MusicTokenizer::tokens_to_score(const std::vector<TokSequence>& streams,
@@ -128,9 +134,7 @@ Score MusicTokenizer::tokens_to_score(const std::vector<TokSequence>& streams,
             case Kind::Drum:
             case Kind::Interval:
             case Kind::ChordInterval: {
-                if (kind == Kind::Drum && !note_on_off && !settings.use_programs &&
-                    programs.empty())
-                    program = -1;
+                // PitchDrum selects a pitch range. Only program information sets the track type.
                 int note = value;
                 if (kind == Kind::Interval)
                     note += onset_pitch[program + 1];

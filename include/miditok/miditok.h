@@ -23,6 +23,28 @@ using Programs = std::vector<std::pair<int, bool>>;
 using Graph = std::map<std::string, std::set<std::string>>;
 using ControlIndexes = std::map<int, std::map<int, std::vector<int>>>;
 
+/// Merge tracks in place, optionally grouping by program with all drums together.
+void merge_tracks(Score& score, bool effects = true, bool by_program = false);
+/// Trim overlapping notes of the same pitch in onset order.
+void fix_offsets_overlapping_notes(Track& track);
+/// Drop adjacent notes with equal onsets and pitches, optionally comparing durations.
+void remove_duplicated_notes(Track& track, bool consider_duration = false);
+/// Return exclusive end ticks and ticks per beat for successive meter sections.
+std::vector<Range> get_score_ticks_per_beat(const Score& score);
+
+/// Count bar tokens and return the zero-based position within the last bar.
+Range num_bar_pos(const std::vector<TokenId>& ids, TokenId bar, const std::set<TokenId>& positions);
+/// Count note onsets per bar, optionally keeping separate counts for each track.
+std::vector<std::vector<int>> get_num_notes_per_bar(const Score& score, bool tracks_indep);
+/// Split into local timelines at beat boundaries without cutting sustained notes.
+std::vector<Score> split_score_per_beats(const Score& score, int max_beats, int min_beats = 1);
+/// Copy global events into one score per track.
+std::vector<Score> split_score_per_tracks(const Score& score);
+/// Combine scores with equal resolution. Without offsets, append tracks in parallel.
+/// With offsets, concatenate corresponding tracks at the supplied chunk starts.
+Score merge_scores(std::vector<Score> scores,
+                   const std::optional<std::vector<int>>& offsets = std::nullopt);
+
 /// Shared quantization settings. Pitch limits are inclusive and beat ranges are half-open.
 struct TokenizerConfig {
     Range pitch_range{21, 109}, drums_pitch_range{27, 88};
@@ -167,6 +189,12 @@ class MusicTokenizer {
     virtual double tokens_errors(const TokSequence& stream) const;
     const Graph& tokens_types_graph() const { return graph; }
     int time_division() const { return division; }
+    /// Whether notes are represented by paired onset and release tokens.
+    bool uses_note_on_off() const { return note_on_off; }
+    /// Initial tempo in quarter notes per minute after quantization.
+    double initial_tempo() const { return default_tempo; }
+    /// Convert a beat, position and resolution to ticks in the current meter.
+    static int time_token_to_ticks(std::array<int, 3> duration, int ticks_per_beat);
     const auto& velocity_bins() const { return velocities; }
     const auto& tempo_bins() const { return tempos; }
     const auto& bend_bins() const { return bends; }
@@ -200,6 +228,11 @@ class MusicTokenizer {
     void decode_token_ids(TokSequence& stream) const;
     /// Save a versioned tokenizer, including vocabulary additions and learned IDs.
     void save(const std::filesystem::path& path) const;
+    /// Tokenize a directory or list of MIDI paths into a matching JSON file tree, serially.
+    /// When overwrite is false, append a numeric suffix to existing output names.
+    void tokenize_dataset(const std::vector<std::filesystem::path>& files,
+                          const std::filesystem::path& out_dir, bool overwrite = true,
+                          std::optional<bool> save_programs = std::nullopt) const;
     /// Save stream IDs and learned-ID flags with optional JSON metadata.
     static void save_tokens(const std::vector<TokSequence>& streams,
                             const std::filesystem::path& path, const std::string& metadata = "{}");

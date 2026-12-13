@@ -207,6 +207,60 @@ void MusicTokenizer::restore(const std::vector<std::string>& saved_labels,
     if (model != "null")
         load_model(model);
 }
+void MusicTokenizer::tokenize_dataset(const std::vector<std::filesystem::path>& files,
+                                      const std::filesystem::path& out_dir, bool overwrite,
+                                      std::optional<bool> save_programs) const {
+    namespace fs = std::filesystem;
+    if (files.empty())
+        return;
+    auto root = fs::absolute(files.front()).lexically_normal();
+    std::vector<fs::path> paths;
+    if (files.size() == 1 && fs::is_directory(root)) {
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            const auto ext = entry.path().extension();
+            if (entry.is_regular_file() &&
+                (ext == ".mid" || ext == ".midi" || ext == ".MID" || ext == ".MIDI"))
+                paths.push_back(entry.path());
+        }
+    } else {
+        // Preserve the full relative tree below the common parent of explicit inputs.
+        root = root.parent_path();
+        for (const auto& file : files) {
+            auto& path = paths.emplace_back(fs::absolute(file).lexically_normal());
+            if (path.root_path() != root.root_path())
+                throw std::invalid_argument("Dataset paths must share a root");
+            while (*path.lexically_relative(root).begin() == "..")
+                root = root.parent_path();
+        }
+    }
+
+    for (const auto& file : paths) {
+        Score score;
+        try {
+            score = Score::read_midi(file);
+        } catch (const symusic::ParseError&) {
+            continue;
+        }
+        auto output = out_dir / file.lexically_relative(root);
+        output.replace_extension(".json");
+        if (!overwrite) {
+            for (int i = 1; fs::exists(output); ++i) {
+                auto name = file.stem();
+                name += "_" + std::to_string(i) + ".json";
+                output.replace_filename(name);
+            }
+        }
+        Json metadata = Json::object();
+        if (save_programs.value_or(!settings.use_programs)) {
+            Programs programs;
+            for (const auto& track : score.tracks)
+                programs.emplace_back(track.program, track.is_drum);
+            metadata["programs"] = programs;
+        }
+        save_tokens(encode(score), output, metadata.dump());
+    }
+}
+
 void MusicTokenizer::save_tokens(const std::vector<TokSequence>& streams,
                                  const std::filesystem::path& path, const std::string& metadata) {
     Json data = Json::parse(metadata);

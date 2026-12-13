@@ -55,12 +55,10 @@ Symusic checkout while version 0.7 is unavailable on PyPI.
 ```sh
 uv venv build/venv
 source build/venv/bin/activate
-uv pip install build pytest tqdm ty ../symusic
+uv pip install build ty ../symusic ../symusic/packages/symusic-abc
 python -m build -Ccmake.define.FETCHCONTENT_SOURCE_DIR_SYMUSIC="$PWD/../symusic"
-uv pip install dist/miditok-4.0.0a1-*.whl
+uv pip install "$(echo dist/miditok-4.0.0a1-*.whl)[tests]"
 python -m pytest
-python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py tests/test_toksequence.py -k 'MuMIDI or REMI or TSD or MIDILike or preserve_commands or time_quantization_sections or test_toksequence'
-python -m pytest tests/test_train.py tests/test_saving_loading_config.py -k 'not pertok'
 ty check --python "$VIRTUAL_ENV"
 ```
 
@@ -103,8 +101,8 @@ when decoding ambiguous raw IDs that could also be base IDs.
   independently so a matching change to both directions cannot hide a regression.
 - [x] Build Symusic 0.7.0 from source, run its standalone C++ consumer, and
   verify the Python extension, generated stubs and whole-score Arrow round trip.
-- [ ] Migrate fixtures to Symusic ≥0.7. Use `Score(tpq=...)`, typed event lists
-  and CC64 controls for sustain. Check the derived `pedals()` values.
+- [x] Migrate the shared fixtures for the seven ported tokenizers to
+  [Symusic 0.7](#shared-test-matrix).
 - [x] Remove the two trailing line feeds after the last MIDI chunk in
   `tests/MIDIs_multitrack/d6caebd1964d9e4a3c5ea59525230e2a.mid` when migrating.
   Verify all 2,852 notes load. Check track grouping on multitrack and empty
@@ -127,6 +125,67 @@ when decoding ambiguous raw IDs that could also be base IDs.
 - [x] Generate binding docstrings from public header comments via Doxygen XML.
   Ship nanobind-generated stubs with docstrings and `py.typed`. Check the public
   imports, `help()`, type completion and IDE hover text for REMI and its methods.
+
+## Compatibility tests against the installed 4.x wheel
+
+Run these commands from the repository root in the [wheel environment](#python-wheel).
+The first suite uses the same pytest functions, MIDI and ABC files, parameters
+and assertions as the 3.x suite. The second covers native APIs and packaging.
+
+```sh
+python -c "import miditok._core as core; print(core.__file__)"
+python -m pytest tests --ignore=tests/native -q -rfEs
+python -m pytest tests/native
+```
+
+### Shared test matrix
+
+- [x] Each OS and Python pair in the [CI matrix](.github/workflows/pytest.yml)
+  has independent [build and test jobs](.github/workflows/build-and-test.yml).
+  The test job installs the MidiTok, Symusic and Symusic ABC wheels from its
+  build artifact. Both suites use that installation. Failed tests can be rerun
+  without rebuilding the wheels.
+- [x] Compare the 3.x and 4.x collections with `--collect-only -q`. Both have
+  6,731 matching test IDs. The original 6,721 cases gained one REMI reference
+  test and nine cases when the key-signature test was split by tokenizer.
+- [x] Migrate the shared fixtures to Symusic 0.7, including typed event lists,
+  tempo and key attributes and pedals derived from CC64. Preserve the 3.x run.
+- [x] Expose the release policy, duration conversion and default tempo to the
+  original helpers. Check independent reference and decoded note lists when
+  duration tokens are disabled.
+- [x] Run the original single-track, difficult MIDI, multitrack, ABC and I/O
+  cases for each ported tokenizer, plus applicable preprocessing cases.
+  - [x] REMI
+  - [x] TSD
+  - [x] MIDILike
+  - [x] Structured
+  - [x] CPWord
+  - [x] Octuple
+  - [x] MuMIDI
+- [x] Run the applicable attribute control, sequence, training, save/load,
+  utility and method tests. Include tensor inputs, legacy MidiFile conversion
+  and serial MIDI dataset tokenization with relative paths and collision handling.
+
+### Remaining cases
+
+[Strict expected failures](tests/conftest.py) match the specific missing
+attribute or module. A different exception, a failed assertion or an unexpected
+pass fails the job. Remove the corresponding marker as each feature lands.
+Use `-rx` to see the individual expected failures.
+
+The first complete macOS run on Python 3.14 passed 5,676 shared cases. Four
+were skipped because of Hub credentials and the existing unsplit WordPiece
+exclusion. The remaining 1,051 expected failures break down as follows.
+
+- [ ] Port BEAT, MMM and PerTok and enable their 786 cases.
+- [ ] Restore the Python PyTorch datasets, collator and file splitting (260 cases).
+- [ ] Restore the Python Hub integration (four local cases). Run the remote
+  round trip separately with credentials.
+- [ ] Port dataset augmentation (one case).
+- [ ] Complete dataset validation callbacks, ABC and parallel processing.
+  Move the remaining Python instrument grouping and filtering logic to C++.
+- [ ] Verify all supported OS and Python combinations on CI. Keep the 3.x
+  comparison on Linux with Python 3.14 during the port.
 
 ## Feature parity
 
