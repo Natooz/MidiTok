@@ -51,6 +51,7 @@ def score_data(score: Score) -> dict[str, Any]:
         ],
         "tracks": [
             {
+                "name": t.name,
                 "program": t.program,
                 "is_drum": t.is_drum,
                 "notes": [(e.time, e.duration, e.pitch, e.velocity) for e in t.notes],
@@ -71,6 +72,7 @@ def restore_score(data: dict[str, Any]) -> Score:
         key_signatures=[KeySignature(t, k, bool(m)) for t, k, m in data["keys"]],
         tracks=[
             Track(
+                name=t.get("name", ""),
                 program=t["program"],
                 is_drum=t["is_drum"],
                 notes=[Note(*e) for e in t["notes"]],
@@ -103,6 +105,9 @@ def fingerprints(tokenizer: MusicTokenizer, score: Score) -> dict[str, str]:
     }
     decoded = score_data(tokenizer.decode(sequences))
     for index, track in enumerate(decoded.pop("tracks")):
+        # Some 3.x decoders named drum tracks after program 0 after setting is_drum.
+        if not NATIVE and track["is_drum"] and track["name"] == "Acoustic Grand Piano":
+            track["name"] = "Drums"
         for key, value in track.items():
             decoded[f"{key}{index}"] = value
     for key, value in decoded.items():

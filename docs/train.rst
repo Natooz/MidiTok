@@ -79,12 +79,6 @@ Note that the loss is computed over the whole training data and current vocabula
 Note that Unigram is not a deterministic algorithm: training a tokenizer twice with the same data and training parameter will likely result in similar vocabularies, but a few differences.
 You can read more details on the loss computation in the `documentation of the tokenizers library <https://huggingface.co/learn/nlp-course/en/chapter6/7>`_.
 
-The Unigram model supports the additional training arguments that can be provided as keyword arguments to the :py:func:`miditok.MusicTokenizer.train` method:
-
-* ``shrinking_factor``: shrinking factor to used to reduce the vocabulary at each training step (default: 0.75);
-* ``max_piece_length``: maximum length a token can reach (default in MidiTok: 50 if splitting ids per beats, 200 otherwise i.e. splitting ids per bars or no split);
-* ``n_sub_iterations``: number of Expectation-Maximization algorithm iterations performed before pruning the vocabulary (default: 2).
-
 Unigram is also implemented in the `SentencePiece <https://aclanthology.org/D18-2012/>`_ library.
 
 
@@ -121,13 +115,37 @@ Using this single word to train the tokenizer is feasible (except for WordPiece)
 MidiTok allows to split the token sequence into subsequences of bytes for each bar or beat, that will be treated separately by the tokenizer's model. This can be set by the ``encode_ids_split`` attribute of the tokenizer's configuration (:class:`miditok.classes.TokenizerConfig`). Doing so, the learned tokens will not span across different bars or beats. The splitting step is also performed before encoding token ids after that the training is done.
 It is similar to the "pre-tokenization" step in the `Hugging Face tokenizers library <https://huggingface.co/docs/tokenizers/v0.13.4.rc2/en/components#pretokenizers>`_ which consists in splitting the input text into distinct words at spaces.
 
+Trainer options
+------------------------
+
+Pass these keyword arguments to :py:func:`miditok.MusicTokenizer.train`.
+MidiTok supplies the initial alphabet and special tokens from the base vocabulary.
+
+* All models accept ``show_progress=True`` to report how many sequences have been read.
+* BPE and WordPiece accept ``min_frequency`` for pair counts, ``limit_alphabet`` for the
+  training alphabet, and ``continuing_subword_prefix`` and ``end_of_word_suffix`` for
+  marking learned pieces. BPE also accepts ``max_token_length``.
+* WordPiece accepts ``max_input_chars_per_word`` (100 for beat splits, otherwise
+  400) and ``unk_token`` (the padding token by default).
+* Unigram accepts ``shrinking_factor`` (0.75), ``max_piece_length`` (16),
+  ``n_sub_iterations`` (2) and an optional reserved ``unk_token``.
+
+Use a base token label such as ``"PAD_None"`` or its single-character symbol
+for ``unk_token``. When retraining, pass trainer settings such as
+``min_frequency`` again. The saved model retains affixes, unknown tokens and
+the WordPiece input limit.
+
+Training reads files or iterator items once and counts repeated words as they
+arrive. Memory usage depends on the largest input, the number and length of
+distinct words, and the model's training algorithm.
+
 Training example
 ------------------------
 
 ..  code-block:: python
 
-    from miditok import REMI, TokenizerConfig, TokSequence
-    from copy import deepcopy
+    from pathlib import Path
+    from miditok import REMI, TokenizerConfig
 
     tokenizer = REMI(TokenizerConfig(use_programs=True))
     paths_midis = list(Path("path", "to", "midis").glob('**/*.mid'))
@@ -142,8 +160,8 @@ Training example
 
     # Tokenize a MIDI file
     tokens = tokenizer(paths_midis[0])
-    # Decode BPE
-    tokens_no_bpe = tokenizer.decode_bpe(deepcopy(tok_seq))
+    # Expand learned IDs to base IDs in place
+    tokenizer.decode_token_ids(tokens)
 
 Methods
 ------------------------

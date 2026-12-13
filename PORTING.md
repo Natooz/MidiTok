@@ -51,6 +51,25 @@ ctest --test-dir build/consumer -C Release --output-on-failure
 See the [consumer](tests/cpp/consumer.cpp) and its [CMake project](tests/cpp/CMakeLists.txt)
 for an example of linking the installed library with `find_package(miditok CONFIG REQUIRED)`.
 
+### Optional standalone ABC support
+
+Add `-DMIDITOK_WITH_ABC=ON` to the MidiTok configure command above. Install
+the libuv development package (CMake target `libuv::uv` or pkg-config
+`libuv`). Build Symusic's companion executables separately and make them
+available before running CTest or an application that uses ABC.
+
+```sh
+cmake -S ../symusic/packages/symusic-abc -B build/abc -DCMAKE_BUILD_TYPE=Release
+cmake --build build/abc --config Release
+cmake --install build/abc --config Release --prefix build/abc-tools
+export MIDITOK_ABC_BIN="$PWD/build/abc-tools/bin"
+```
+
+With the environment variable unset, MidiTok searches `PATH` for Symusic's
+`abc2midi` and `midi2abc`. Both must support the Symusic framed pipe protocol.
+The [standalone API](specs/cpp-api.md#abc-files) handles self-contained ABC
+files independently of Rust. Python continues to use `symusic[abc]`.
+
 ### Python wheel
 
 The wheel enables models by default. Install Rust, Cargo, Doxygen and
@@ -238,7 +257,7 @@ python -m pytest tests/native
 ### Remaining cases
 
 With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,731
-compatibility cases and 119 native Python API tests. The four skips cover
+compatibility cases and 126 native Python API tests. The four skips cover
 the live Hub round trip and three unsplit WordPiece cases.
 
 - [ ] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
@@ -258,8 +277,9 @@ on the same in-memory score to isolate changes in file parsing.
   program changes. Run the existing controller and meter-change tests.
 - [x] Limit token error checks to musical data and compound row structure.
 - [ ] Compare malformed timing, note and compound row cases against 3.x.
-- [ ] Check decoded track names against the General MIDI instrument table.
-  The current score comparisons cover programs and drum flags but omit names.
+- [x] Check decoded track names against all 128 General MIDI programs and
+  include names in shared score comparisons. Always use `Drums` for percussion,
+  including when 3.x incorrectly named the drum track after program zero.
 - [x] Port TSD, MIDILike and Structured.
 - [x] Port CPWord, Octuple and MuMIDI with pooled vocabularies. Check
   [row shapes and per-field additions](tests/native/test_compound.py),
@@ -295,11 +315,31 @@ on the same in-memory score to isolate changes in file parsing.
   Cover BPE, Unigram and WordPiece training, retraining and inference from
   files and the Python training iterator. The 3.x tests skip unsplit WordPiece.
 - [x] Check fixed BPE, Unigram and WordPiece models against both public APIs.
-- [ ] Check custom trainer options and measure memory on large corpora.
-  Training currently buffers the base IDs.
-- [ ] Add optional C++ ABC file conversion through the Symusic companion tools'
+- [x] Test [trainer options](specs/cpp-api.md#model-training) for BPE,
+  Unigram and WordPiece, including saved models and retraining.
+- [x] Count segmented words incrementally and [measure peak memory](#training-memory).
+- [x] Add optional C++ ABC file conversion through the Symusic companion tools'
   framed pipe protocol. Use `symusic[abc]` in Python. Test both routes and
   converter failures.
+
+### Training memory
+
+Peak process RSS in MiB on macOS arm64 with Python 3.14, measured in fresh
+processes with `resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2`.
+Both wheels used default REMI and BPE. The baseline was the previous 4.x
+implementation at `826f1a6`.
+
+| Training input | Buffered IDs | Incremental word counts |
+| --- | ---: | ---: |
+| 20,000 copies of a 128-symbol word | 76.8 | 27.8 |
+| 200,000 copies of the same word | 447.1 | 27.7 |
+| 17 one-track MIDI files repeated 12 times | 178.3 | 121.1 |
+
+For the first two runs, use `word = "".join(chr(i + 33) for i in range(4, 132))`
+and `t.train(len(t) + 24, "BPE", iterator=(word for _ in range(n)))`.
+For the MIDI run, pass `files_paths=sorted(Path("tests/MIDIs_one_track").glob("*.mid")) * 12`
+and a target of `len(t) + 128`. Peak memory still depends on the largest input,
+the distinct words and the trainer's working storage.
 
 ## Release checks
 

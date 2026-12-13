@@ -40,7 +40,7 @@ from miditok.constants import CHORD_MAPS
 from miditok.utils import detect_chords, get_score_ticks_per_beat, is_track_empty
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
 
 def test_pedal_only_track() -> None:
@@ -527,3 +527,132 @@ def test_beat_invalid_groups() -> None:
     incomplete = [*prefix, "Pitch_60", "Pattern_80", "Pitch_4"]
     assert not tokenizer.decode(incomplete).tracks[0].notes
     assert tokenizer.tokens_errors(["BOS_None", *prefix, "Rest_None", "EOS_None"]) == 0
+
+
+def test_decoded_track_names() -> None:
+    """Check all program names and distinguish percussion from program zero."""
+    from miditok.constants import MIDI_INSTRUMENTS
+
+    tokenizer = REMI(TokenizerConfig(use_programs=True))
+    tracks = [Track(program=i, notes=[Note(i * 480, 120, 60, 80)]) for i in range(128)]
+    tracks.append(Track(is_drum=True, notes=[Note(0, 120, 36, 90)]))
+    decoded = tokenizer.decode(tokenizer.encode_ids(Score(tpq=480, tracks=tracks)))
+    names = {(-1 if t.is_drum else t.program): t.name for t in decoded.tracks}
+    assert names.pop(-1) == "Drums"
+    assert names == {i: item["name"] for i, item in enumerate(MIDI_INSTRUMENTS)}
+
+
+@pytest.mark.parametrize("model", ["BPE", "WordPiece"])
+def test_trainer_affixes(model: str, tmp_path: Path) -> None:
+    """Affixes belong to learned pieces and must never decode as extra MIDI IDs."""
+    tokenizer = REMI()
+    ids = [5, 6, 7, 8, 5, 6, 7, 8]
+    tokenizer.train(
+        len(tokenizer) + 32,
+        model,
+        iterator=(ids for _ in range(3)),
+        min_frequency=2,
+        continuing_subword_prefix="##",
+        end_of_word_suffix="</w>",
+    )
+    assert any(piece.startswith("##") for piece in tokenizer.vocab_model)
+    assert any(piece.endswith("</w>") for piece in tokenizer.vocab_model)
+    tokenizer.save(tmp_path)
+    for current in (tokenizer, REMI(params=tmp_path)):
+        for row in (ids, [5, 8, 9], [1, *ids, 2]):
+            seq = TokSequence(ids=[*row])
+            current.encode_token_ids(seq)
+            if row == ids:
+                assert len(seq.ids) < len(row)
+            current.decode_token_ids(seq)
+            assert seq.ids == row
+
+
+def test_training_stream_limits() -> None:
+    """Apply BPE limits without losing singletons outside the selected alphabet."""
+    tokenizer = REMI()
+    size = len(tokenizer) + 12
+    ids = [5, 6, 7, 8] * 4
+    tokenizer.train(size, "BPE", iterator=[ids], max_token_length=1)
+    assert all(len(piece) == 1 for piece in tokenizer.vocab_model)
+    tokenizer.train(size, "BPE", iterator=[ids], limit_alphabet=2)
+    seq = TokSequence(ids=[*ids])
+    tokenizer.encode_token_ids(seq)
+    tokenizer.decode_token_ids(seq)
+    assert seq.ids == ids
+    with pytest.raises(ValueError, match="max_token_length"):
+        tokenizer.train(size, "BPE", iterator=[ids], max_token_length=-1)
+    with pytest.raises(TypeError, match="max_piece_length"):
+        tokenizer.train(size, "BPE", iterator=[ids], max_piece_length=4)
+
+
+def test_unigram_options(tmp_path: Path) -> None:
+    """Constrain Unigram pieces and preserve the reserved unknown ID on reload."""
+    import json
+
+    tokenizer = REMI()
+    ids = [5, 6, 7, 8] * 8
+    tokenizer.train(
+        len(tokenizer) + 16,
+        "Unigram",
+        iterator=[ids],
+        shrinking_factor=0.6,
+        n_sub_iterations=1,
+        max_piece_length=3,
+        unk_token=tokenizer.config.special_tokens[0],
+    )
+    assert max(map(len, tokenizer.vocab_model)) <= 3
+    path = tmp_path / "model.json"
+    tokenizer.save(path)
+    assert (
+        json.loads(path.read_bytes())["model"]["model"]["unk_id"]
+        == tokenizer.pad_token_id
+    )
+    loaded = REMI(params=path)
+    seq = TokSequence(ids=[*ids])
+    loaded.encode_token_ids(seq)
+    loaded.decode_token_ids(seq)
+    assert seq.ids == ids
+    with pytest.raises(ValueError, match="shrinking_factor"):
+        loaded.train(len(loaded) + 16, iterator=[ids], shrinking_factor=1)
+
+
+def test_training_iterator_failure() -> None:
+    """Stop at invalid input and leave a previously trained tokenizer usable."""
+    tokenizer = REMI()
+    ids = [5, 6, 7, 8] * 4
+    tokenizer.train(len(tokenizer) + 8, "BPE", iterator=[ids])
+    original = tokenizer.vocab_model
+
+    def samples() -> Iterator[list[int]]:
+        yield ids
+        yield [999999]
+        pytest.fail("The invalid sequence should fail before requesting another item")
+
+    with pytest.raises(ValueError, match="Expected base IDs"):
+        tokenizer.train(len(tokenizer) + 8, iterator=samples())
+    assert tokenizer.vocab_model == original
+
+
+def test_wordpiece_affix_limit(tmp_path: Path) -> None:
+    """Count base symbols when applying the WordPiece unknown-token limit."""
+    tokenizer = REMI()
+    unknown = tokenizer.config.special_tokens[1]
+    tokenizer.train(
+        len(tokenizer) + 32,
+        "WordPiece",
+        iterator=[[5, 6, 7, 8]] * 3,
+        max_input_chars_per_word=4,
+        end_of_word_suffix="</w>",
+        unk_token=unknown,
+    )
+    tokenizer.save(tmp_path)
+    for current in (tokenizer, REMI(params=tmp_path)):
+        sequence = TokSequence(ids=[5, 6, 7, 8])
+        current.encode_token_ids(sequence)
+        assert len(sequence.ids) == 1
+        current.decode_token_ids(sequence)
+        assert sequence.ids == [5, 6, 7, 8]
+        sequence = TokSequence(ids=[5, 6, 7, 8, 5])
+        current.encode_token_ids(sequence)
+        assert sequence.ids == [current[unknown]]

@@ -15,6 +15,7 @@
     "keys": [],
     "tracks": [
       {
+        "name": "Acoustic Grand Piano",
         "program": 0,
         "is_drum": false,
         "notes": [[0, 2, 60, 63], [9, 1, 62, 127]],

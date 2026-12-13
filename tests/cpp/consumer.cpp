@@ -268,6 +268,25 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Time event override");
 
 #ifdef TEST_MODELS
+    // The source can reuse its storage immediately after each call to the sink.
+    miditok::REMI streamed(tokenizer.config());
+    streamed.train(vocabulary.size() + 8, "BPE",
+                   [&](const miditok::MusicTokenizer::TrainingSink& emit) {
+                       emit(expected);
+                       emit(expected);
+                   },
+                   {.min_frequency = 2, .max_token_length = 2});
+    auto compressed = expected;
+    streamed.encode_token_ids(compressed);
+    if (compressed.ids.size() >= expected.ids.size())
+        throw std::runtime_error("Streaming frequency counts");
+    for (const auto& [piece, id] : streamed.vocab_model())
+        if (piece.size() > 2)
+            throw std::runtime_error("BPE token length");
+    streamed.decode_token_ids(compressed);
+    if (compressed.ids != expected.ids)
+        throw std::runtime_error("Streaming model expansion");
+
     defaults.train(defaults.vocab().size() + 64, "BPE",
                    std::vector<std::filesystem::path>{argv[1]});
 #endif
