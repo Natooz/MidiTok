@@ -8,10 +8,6 @@ import pytest
 from symusic import Score
 from tqdm import tqdm
 
-from miditok.data_augmentation import (
-    augment_dataset,
-)
-
 from .utils_tests import HERE
 
 if TYPE_CHECKING:
@@ -20,7 +16,7 @@ if TYPE_CHECKING:
 
 @pytest.mark.parametrize("data_path", [HERE / "MIDIs_multitrack"])
 def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
-    # We only test data augmentation on MIDIs with one tokenization
+    from miditok.data_augmentation import augment_dataset
 
     midi_aug_path = tmp_path / "Multitrack_MIDIs_aug"
     min_duration = 0.03125

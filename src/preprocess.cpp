@@ -209,11 +209,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
                 return std::tie(a.time, a.pitch, a.duration, a.velocity) <
                        std::tie(b.time, b.pitch, b.duration, b.velocity);
             });
-            notes.erase(std::unique(notes.begin(), notes.end(),
-                                    [](const auto& a, const auto& b) {
-                                        return a.time == b.time && a.pitch == b.pitch;
-                                    }),
-                        notes.end());
+            remove_duplicated_notes(track);
         }
         auto& bends_out = track.pitch_bends;
         sort_time(bends_out);

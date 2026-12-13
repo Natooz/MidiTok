@@ -31,6 +31,7 @@ from .utils_tests import (
     MIDI_PATHS_MULTITRACK,
     MIDI_PATHS_ONE_TRACK,
     MIDI_PATHS_ONE_TRACK_HARD,
+    NATIVE,
     TEST_LOG_DIR,
     TOKENIZER_CONFIG_KWARGS,
     adjust_tok_params_for_tests,
@@ -250,7 +251,14 @@ def _test_tokenize(
     """
     # Reads the music file and add pedal messages to make sure there are some
     try:
-        score = Score(Path(file_path))
+        if NATIVE:
+            score = (
+                Score.read_abc(file_path)
+                if Path(file_path).suffix == ".abc"
+                else Score.read_midi(file_path)
+            )
+        else:
+            score = Score(Path(file_path))
     except SCORE_LOADING_EXCEPTION as e:
         pytest.skip(f"Error when loading {file_path.name}: {e}")
 
@@ -328,9 +336,10 @@ def test_abc_to_tokens_to_abc(
     "ignore:Key signatures are not supported by "
     "(CPWord|Octuple|MuMIDI|Structured),:UserWarning"
 )
-def test_key_signatures_round_trip() -> None:
+@pytest.mark.parametrize("tokenization", ALL_TOKENIZATIONS)
+def test_key_signatures_round_trip(tokenization: str) -> None:
     """Test that key signatures are encoded and decoded back identically."""
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.tracks.append(
         Track(
             program=0,
@@ -341,48 +350,38 @@ def test_key_signatures_round_trip() -> None:
     score.tracks.append(
         Track(program=24, is_drum=False, notes=[Note(120, 240, 67, 100)])
     )
-    score.key_signatures.append(KeySignature(0, 3, 1))
+    key = KeySignature(0, 3, True)  # noqa: FBT003
+    score.key_signatures.append(key)
 
-    tokenizations_params = {
-        "BEAT": {},
-        "REMI": {},
-        "TSD": {},
-        "MIDILike": {},
-        "PerTok": {
+    if tokenization == "MMM":
+        # MMM duplicates global tokens per track and decodes only the first copy.
+        for base_tokenization in MMM_BASE_TOKENIZATIONS:
+            config = miditok.TokenizerConfig(
+                use_key_signatures=True, base_tokenizer=base_tokenization
+            )
+            tokenizer = miditok.MMM(tokenizer_config=config)
+            assert tokenizer.config.use_key_signatures
+            tokens = tokenizer(score)
+            assert tokens.tokens.count("KeySig_3:1") == len(score.tracks)
+            assert list(tokenizer(tokens).key_signatures) == [key]
+        return
+
+    params = {}
+    if tokenization == "PerTok":
+        params = {
             "beat_res": {(0, 128): 4, (0, 32): 3},
             "use_microtiming": True,
             "ticks_per_quarter": 220,
             "max_microtiming_shift": 0.25,
             "num_microtiming_bins": 110,
-        },
-    }
-    for tokenization, params in tokenizations_params.items():
-        config = miditok.TokenizerConfig(use_key_signatures=True, **params)
-        tokenizer = getattr(miditok, tokenization)(tokenizer_config=config)
-        assert tokenizer.config.use_key_signatures
-
-        tokens = tokenizer(score)
-        decoded = tokenizer(tokens)
-        assert list(decoded.key_signatures) == [KeySignature(0, 3, 1)]
-
-    # MMM duplicates global tokens per track and decodes them from the first one only.
-    for base_tokenization in MMM_BASE_TOKENIZATIONS:
-        config = miditok.TokenizerConfig(
-            use_key_signatures=True, base_tokenizer=base_tokenization
-        )
-        tokenizer = miditok.MMM(tokenizer_config=config)
-        assert tokenizer.config.use_key_signatures
-
-        tokens = tokenizer(score)
-        assert tokens.tokens.count("KeySig_3:1") == len(score.tracks)
-        decoded = tokenizer(tokens)
-        assert list(decoded.key_signatures) == [KeySignature(0, 3, 1)]
-
-    # Compound tokenizations do not support key signatures and must disable it
-    for tokenization in ("CPWord", "Octuple", "MuMIDI", "Structured"):
-        config = miditok.TokenizerConfig(use_key_signatures=True)
-        tokenizer = getattr(miditok, tokenization)(tokenizer_config=config)
+        }
+    config = miditok.TokenizerConfig(use_key_signatures=True, **params)
+    tokenizer = getattr(miditok, tokenization)(tokenizer_config=config)
+    if tokenization in ("CPWord", "Octuple", "MuMIDI", "Structured"):
         assert not tokenizer.config.use_key_signatures
+    else:
+        assert tokenizer.config.use_key_signatures
+        assert list(tokenizer(tokenizer(score)).key_signatures) == [key]
 
 
 @pytest.mark.parametrize("tokenization", ["REMI", "TSD", "MIDILike", "PerTok"])
@@ -392,7 +391,7 @@ def test_control_changes_round_trip(
     tokenization: str, control_change_n_bins: int, use_programs: bool, tmp_path: Path
 ) -> None:
     """Check CC value categories, command ordering and saved-tokenizer round trips."""
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     track = Track(program=0, is_drum=False, name="control_changes")
     track.notes.append(Note(0, 240, 60, 100))
     track.notes.append(Note(480, 240, 62, 100))
@@ -503,7 +502,7 @@ def test_control_changes_sustain_precedence(
     sustain_pedal_duration: bool,
 ) -> None:
     """Keep exactly one sustain representation, including after MIDI export."""
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.tracks.append(
         Track(
             notes=[Note(0, 960, 60, 80)],
@@ -520,7 +519,7 @@ def test_control_changes_sustain_precedence(
         )
     )
     # MIDI loading provides both raw CC64 messages and derived pedal intervals.
-    score = Score.from_midi(score.dumps_midi())
+    score = Score.from_midi(score.to_midi() if NATIVE else score.dumps_midi())
     config = miditok.TokenizerConfig(
         use_control_changes=use_control_changes,
         control_change_numbers=[101, 100, 6, 96, 1] + ([64] if include_cc64 else []),
@@ -558,10 +557,9 @@ def test_control_changes_sustain_precedence(
         127,
         0,
     ]
-    reloaded = Score.from_midi(decoded.dumps_midi())
-    assert [(pedal.time, pedal.duration) for pedal in reloaded.tracks[0].pedals] == [
-        (0, reloaded.ticks_per_quarter)
-    ]
+    reloaded = Score.from_midi(decoded.to_midi() if NATIVE else decoded.dumps_midi())
+    pedals = reloaded.tracks[0].pedals() if NATIVE else reloaded.tracks[0].pedals
+    assert [(pedal.time, pedal.duration) for pedal in pedals] == [(0, reloaded.tpq)]
 
 
 @pytest.mark.parametrize("control_change_n_bins", [0, 1, 129])

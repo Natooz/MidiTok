@@ -34,12 +34,13 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: C++",
 ]
 dependencies = ["numpy", "symusic>=0.7"]
 
 [project.optional-dependencies]
-tests = ["pytest", "tqdm"]
+tests = ["pytest>=8.4", "tqdm", "torch", "miditoolkit", "huggingface_hub", "symusic[abc]>=0.7"]
 abc = ["symusic[abc]>=0.7"]
 
 [tool.scikit-build]
@@ -87,7 +88,7 @@ unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
 
 [tool.pytest.ini_options]
-testpaths = ["tests/native", "tests/test_remi_reference.py"]
+testpaths = ["tests"]
 addopts = [
     "--import-mode=importlib",
 ]

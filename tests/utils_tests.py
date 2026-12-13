@@ -32,6 +32,12 @@ if TYPE_CHECKING:
 
     from miditok import MusicTokenizer, TokSequence
 
+NATIVE = hasattr(Score, "read_midi")
+if NATIVE:
+    from symusic import TextEvent
+else:
+    from symusic import TextMeta as TextEvent
+
 SEED = 777
 
 HERE = Path(__file__).parent
@@ -56,21 +62,20 @@ MIDI_PATHS_ONE_TRACK_HARD = [
 ]
 
 # TOKENIZATIONS
-# Limit only the native run to the ported tokenizers.
-if hasattr(Score, "read_midi"):
-    ALL_TOKENIZATIONS = [
-        "REMI",
-        "TSD",
-        "MIDILike",
-        "Structured",
-        "CPWord",
-        "Octuple",
-        "MuMIDI",
-    ]
-    TOKENIZATIONS_TRAIN = ["REMI", "TSD"]
-else:
-    ALL_TOKENIZATIONS = miditok.tokenizations.__all__
-    TOKENIZATIONS_TRAIN = ["REMI", "TSD", "MMM"]
+# Keep the original parameter order and IDs even for tokenizers awaiting a port.
+ALL_TOKENIZATIONS = [
+    "BEAT",
+    "MMM",
+    "REMI",
+    "TSD",
+    "CPWord",
+    "MIDILike",
+    "MuMIDI",
+    "Octuple",
+    "PerTok",
+    "Structured",
+]
+TOKENIZATIONS_TRAIN = ["REMI", "TSD", "MMM"]
 TRAINING_MODELS = ["BPE", "Unigram", "WordPiece"]
 
 # TOK CONFIG PARAMS
@@ -280,9 +285,7 @@ def adapt_ref_score_for_tests_assertion(
         )
         beats.append(
             beats[-1]
-            + miditok.utils.compute_ticks_per_beat(
-                last_time_sig.denominator, score.ticks_per_quarter
-            )
+            + miditok.utils.compute_ticks_per_beat(last_time_sig.denominator, score.tpq)
         )
         for track in score.tracks:
             notes_by_pitch = {}
@@ -370,21 +373,17 @@ def scores_notes_equals(
             continue
         track_program = -1 if track1.is_drum else track1.program
         using_note_durations = track_program in use_note_duration_programs
-        # Need to set the note durations of the first track to the durations of the
-        # second and sort the notes. Without duration tokens, the order of the notes
-        # may be altered as during preprocessing they are order by pitch and duration.
+        # Compare independent note lists in the same order when durations are omitted.
         if not using_note_durations:
-            notes2 = track2.notes.numpy()
-            notes2["duration"] = track1.notes.numpy()["duration"]
-            track1.notes = Note.from_numpy(**notes2)
-            track1.notes.sort(key=lambda n: (n.time, n.pitch, n.duration, n.velocity))
+            for track in (track1, track2):
+                track.notes.sort(key=lambda n: (n.time, n.pitch, n.velocity))
         track_errors = tracks_notes_equals(
             track1,
             track2,
             check_velocities,
             using_note_durations,
             use_time_range,
-            max_time_range=int(score1.ticks_per_quarter * 0.5),
+            max_time_range=int(score1.tpq * 0.5),
         )
         if len(track_errors) > 0:
             errors.append((track1.program, track1.name, track_errors))
@@ -493,8 +492,8 @@ def notes_equals(
     check_duration: bool = True,
 ) -> str:
     """Return the first differing note attribute, or an empty string if equal."""
-    if note1.start != note2.start:
-        return "start"
+    if note1.time != note2.time:
+        return "time"
     if check_duration and note1.end != note2.end:
         return "end"
     if note1.pitch != note2.pitch:
@@ -553,15 +552,13 @@ def check_scores_equals(
     )
 
     if len(errors) > 0:
-        from symusic import TextMeta
-
         has_errors = True
         for e, track_err in enumerate(errors):
-            if track_err[1] != "num_notes":
+            if track_err[1] not in {"num notes", "program"}:
                 for err, note, exp in track_err[-1]:
                     score2.markers.append(
-                        TextMeta(
-                            note.start,
+                        TextEvent(
+                            note.time,
                             f"{e}: with note {err} (pitch {note.pitch}), expected "
                             f"{exp}",
                         )
@@ -572,10 +569,11 @@ def check_scores_equals(
     # Check pedals
     if check_pedals:
         for inst1, inst2 in zip(score1.tracks, score2.tracks, strict=False):
-            if not use_time_ranges and inst1.pedals != inst2.pedals:
+            inst1_pedals = inst1.pedals() if NATIVE else inst1.pedals
+            inst2_pedals = inst2.pedals() if NATIVE else inst2.pedals
+            if not use_time_ranges and inst1_pedals != inst2_pedals:
                 types_of_errors.append("PEDALS")
                 break
-            inst1_pedals, inst2_pedals = inst1.pedals, inst2.pedals
             for pedal_0, pedal_1 in zip(inst1_pedals, inst2_pedals, strict=False):
                 if (pedal_0.time - pedal_1.time) > max_time_range or (
                     pedal_0.duration - pedal_1.duration
@@ -649,8 +647,8 @@ def tokenize_and_check_equals(
     # resampled with its highest ticks/beat whereas the tokens has been decoded with
     # the tokenizer's time division, which can be different if using time signatures.
     score = adapt_ref_score_for_tests_assertion(score, tokenizer)
-    if score.ticks_per_quarter != score_decoded.ticks_per_quarter:
-        score = score.resample(tpq=score_decoded.ticks_per_quarter)
+    if score.tpq != score_decoded.tpq:
+        score = score.resample(tpq=score_decoded.tpq)
     # if not use_time_ranges:
     #     sort_score(score)
     #     sort_score(score_decoded)
@@ -728,7 +726,7 @@ def adapt_tempo_changes_times(
     times.sort()
 
     # Fixes the first tempo at the time of the first note and mock if needed
-    if round(tempo_changes[0].tempo, 2) == default_tempo:
+    if round(tempo_changes[0].qpm, 2) == default_tempo:
         tempo_changes[0].time = 0
     # In case the first tempo is not the default one and occurs before the first time
     # we need to shift it and mock with the default tempo value (done below)

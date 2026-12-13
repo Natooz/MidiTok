@@ -19,7 +19,7 @@ target_include_directories(_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(_core PRIVATE miditok::miditok)
 install(TARGETS _core LIBRARY DESTINATION miditok)
 # Give stubgen a regular package so a previous installation cannot shadow this build.
-install(FILES miditok/__init__.py miditok/attribute_controls.py
+install(FILES miditok/midi_tokenizer.py miditok/utils.py miditok/__init__.py miditok/attribute_controls.py
     "${PROJECT_SOURCE_DIR}/src/miditok/tokenizer_training_iterator.py" "${PROJECT_SOURCE_DIR}/src/miditok/sequence.py"
     "${PROJECT_SOURCE_DIR}/src/miditok/classes.py" "${PROJECT_SOURCE_DIR}/src/miditok/constants.py"
     DESTINATION miditok)
