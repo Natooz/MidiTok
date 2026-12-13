@@ -199,6 +199,10 @@ python -m pytest tests/native
 - [x] Run the applicable attribute control, sequence, training, save/load,
   utility and method tests. Include tensor inputs, legacy MidiFile conversion
   and serial MIDI dataset tokenization with relative paths and collision handling.
+- [x] Run the original multitrack augmentation test against the wheel. Check
+  [score transforms and dataset output](tests/native/test_augmentation.py),
+  including all 128 instrument ranges, drums, signed duration offsets,
+  serial and parallel output, filename collisions and Python ABC conversion.
 
 ### Remaining cases
 
@@ -207,19 +211,16 @@ attribute or module. A different exception, a failed assertion or an unexpected
 pass fails the job. Remove the corresponding marker as each feature lands.
 Use `-rx` to see the individual expected failures.
 
-With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,462
-shared cases and 66 native Python API tests. Four shared cases were skipped
+With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,463
+shared cases and 72 native Python API tests. Four shared cases were skipped
 because of Hub credentials and the existing unsplit WordPiece exclusion.
-The remaining 265 expected failures cover the first three items below.
+The remaining 264 expected failures cover the first two items below.
 
 - [ ] Restore the PyTorch datasets and collator in Python, using native score
   and sequence splitting through the bindings (260 cases).
 - [ ] Restore the Python Hub integration (four local cases). Run the remote
   round trip separately with credentials.
-- [ ] Port score and dataset augmentation to C++ and expose them in Python
-  (one shared case). Check pitch limits, clipped velocities, negative duration
-  offsets and drum behavior directly on scores.
-- [ ] Complete dataset validation callbacks, ABC and parallel processing.
+- [ ] Complete validation callbacks, ABC and parallel processing for dataset tokenization.
   Move the remaining Python instrument grouping and filtering logic to C++.
 - [ ] Verify all supported OS and Python combinations on CI. Keep the 3.x
   comparison on Linux with Python 3.14 during the port.
@@ -251,7 +252,9 @@ on the same in-memory score to isolate changes in file parsing.
   streams back into separate tracks.
 - [x] Port bar and track attribute controls and test Python subclass overrides
   for both tokenizers and controls.
-- [ ] Port augmentation, score utilities, splitting, dataset tokenization,
+- [x] Port [score and dataset augmentation](specs/cpp-api.md#score-and-dataset-augmentation)
+  to C++ and expose all three functions in Python.
+- [ ] Port score utilities, splitting, dataset tokenization,
   filtering and dataset helpers. Keep Hub and PyTorch integrations in
   Python and test their calls into the native core, including multiprocessing.
 - [x] Implement C++ and Python save/load round trips with versioned artifacts

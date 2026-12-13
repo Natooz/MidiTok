@@ -142,39 +142,23 @@ Creates a Dataset and a collator to be used with a PyTorch DataLoader to train a
 Tokenize a dataset
 ------------------------
 
-Here we tokenize a whole dataset into JSON files storing the tokens ids.
-We also perform data augmentation on the pitch, velocity and duration dimension.
+Create variants of a MIDI dataset, then tokenize the originals and variants
+into JSON files. The pitch shifts move each pitched track up or down an octave
+when the instrument ranges allow it.
 
-..  code-block:: python
+.. code-block:: python
 
-    from miditok import REMI
-    from miditok.data_augmentation import augment_midi_dataset
     from pathlib import Path
 
-    # Creates the tokenizer and list the file paths
-    tokenizer = REMI()  # using defaults parameters (constants.py)
-    data_path = Path("path", "to", "dataset")
+    from miditok import REMI
+    from miditok.data_augmentation import augment_dataset
 
-    # A validation method to discard MIDIs we do not want
-    # It can also be used for custom pre-processing, for instance if you want to merge
-    # some tracks before tokenizing a MIDI file
-    def midi_valid(midi) -> bool:
-        if any(ts.numerator != 4 for ts in midi.time_signature_changes):
-            return False  # time signature different from 4/*, 4 beats per bar
-        return True
-
-    # Performs data augmentation on one pitch octave (up and down), velocities and
-    # durations
-    midi_aug_path = Path("to", "new", "location", "augmented")
-    augment_midi_dataset(
-        data_path,
+    augmented = Path("augmented")
+    augment_dataset(
+        Path("dataset"),
         pitch_offsets=[-12, 12],
         velocity_offsets=[-4, 5],
         duration_offsets=[-0.5, 1],
-        out_path=midi_aug_path,
+        out_path=augmented,
     )
-    tokenizer.tokenize_dataset(        # 2 velocity and 1 duration values
-        data_path,
-        Path("path", "to", "tokens"),
-        midi_valid,
-    )
+    REMI().tokenize_dataset(augmented, Path("tokens"))

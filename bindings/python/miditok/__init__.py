@@ -25,8 +25,8 @@ from .tokenizer_training_iterator import TokTrainingIterator
 if TYPE_CHECKING:
     from types import ModuleType
 
+    from . import data_augmentation, utils
     from . import midi_tokenizer as midi_tokenizer
-    from . import utils
 
 __all__ = [
     "BEAT",
@@ -44,13 +44,14 @@ __all__ = [
     "TokSequence",
     "TokTrainingIterator",
     "TokenizerConfig",
+    "data_augmentation",
     "utils",
 ]
 
 
 def __getattr__(name: str) -> ModuleType:
     """Defer NumPy and Symusic imports so stub generation can load the extension."""
-    if name in {"utils", "midi_tokenizer"}:
+    if name in {"data_augmentation", "utils", "midi_tokenizer"}:
         return import_module(f".{name}", __name__)
     msg = f"module {__name__!r} has no attribute {name!r}"
     raise AttributeError(msg)

@@ -1,5 +1,6 @@
 include(CMakeFindDependencyMacro)
 find_dependency(symusic 0.7 CONFIG)
+find_dependency(Threads)
 if(@MIDITOK_WITH_MODELS@ AND NOT TARGET miditok::model)
     add_library(miditok::model STATIC IMPORTED)
     set_target_properties(miditok::model PROPERTIES IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../../@model_lib@")

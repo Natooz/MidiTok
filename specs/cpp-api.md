@@ -138,6 +138,57 @@ default. C++ exposes the base through a const reference. Python's
 `mmm.base_tokenizer` returns an independent snapshot. Call `mmm.add_to_vocab`
 to update MMM and its internal base together.
 
+## Score and dataset augmentation
+
+Use the same options for a single score and a directory of MIDI files.
+
+```cpp
+auto shifted = miditok::augment_score(score, 2, 5, -0.5);
+miditok::AugmentationOptions options{
+    .pitch_offsets = {2}, .velocity_offsets = {5}, .duration_offsets = {-0.5},
+    .all_offset_combinations = true};
+auto variants = miditok::augment_score_multiple_offsets(score, options);
+miditok::augment_dataset("dataset", options,
+                         {.out_path = "augmented", .parallel_workers_size = 2});
+```
+
+```python
+from miditok.data_augmentation import (
+    augment_dataset,
+    augment_score,
+    augment_score_multiple_offsets,
+)
+
+shifted = augment_score(score, 2, 5, -0.5)
+options = dict(
+    pitch_offsets=[2],
+    velocity_offsets=[5],
+    duration_offsets=[-0.5],
+    all_offset_combinations=True,
+)
+variants = augment_score_multiple_offsets(score, **options)
+augment_dataset("dataset", out_path="augmented", parallel_workers_size=2, **options)
+```
+
+The single transform takes a score by value in C++. Python returns a copy
+unless `augment_copy=False`. Durations and the minimum use quarter notes
+by default or ticks with `duration_in_ticks`. Negative offsets shorten notes
+down to the minimum. Drums receive only velocity changes.
+
+The multi-offset call returns pairs of offsets and scores. At 480 ticks per
+quarter, the example gives seven variants if transposition is allowed. The
+last combines all three shifts with offsets `(2, 5, -240)`. Offsets always
+report ticks. Omitted axes, repeated tuples and the all-zero tuple add no
+variants. Transpositions must fit every pitched track's instrument range,
+or the MIDI range when `restrict_on_program_tessitura` is disabled.
+
+The dataset writer preserves relative paths and names the combined variant
+`song#p2_v5_d-240.mid`. It skips variants whose names are reserved for input
+files. By default it copies originals to a separate destination when given
+and writes a JSON summary in `data_augmentation_report.txt`. Python supplies
+the Symusic ABC converters. C++ hosts can provide both `read_abc` and
+`write_abc` callbacks for ABC files.
+
 ## Full sequences and IDs
 
 ### C++ storage

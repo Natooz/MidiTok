@@ -8,7 +8,7 @@ import pytest
 from symusic import Score
 from tqdm import tqdm
 
-from .utils_tests import HERE
+from .utils_tests import HERE, NATIVE
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -31,6 +31,8 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
     )
 
     aug_midi_paths = list(midi_aug_path.glob("**/*.mid"))
+    assert any("#" in path.stem for path in aug_midi_paths)
+    read_midi = Score.read_midi if NATIVE else Score
     for aug_midi_path in tqdm(
         aug_midi_paths, desc="CHECKING DATA AUGMENTATION ON MIDIS"
     ):
@@ -47,16 +49,16 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     offsets[pos] = int(offset_str[1:])
 
         # Loads MIDIs to compare
-        midi_aug = Score(aug_midi_path)
-        midi_ogi = Score(data_path / f"{original_stem}.mid")
-        min_duration_ticks = round(min_duration * midi_aug.ticks_per_quarter)
+        midi_aug = read_midi(aug_midi_path)
+        midi_ogi = read_midi(data_path / f"{original_stem}.mid")
+        min_duration_ticks = round(min_duration * midi_aug.tpq)
 
         # Compare them
         for track_ogi, track_aug in zip(midi_ogi.tracks, midi_aug.tracks, strict=False):
             if track_ogi.is_drum:
                 continue
-            track_ogi.notes.sort(key=lambda x: (x.start, x.pitch, x.end, x.velocity))
-            track_aug.notes.sort(key=lambda x: (x.start, x.pitch, x.end, x.velocity))
+            track_ogi.notes.sort(key=lambda x: (x.time, x.pitch, x.end, x.velocity))
+            track_aug.notes.sort(key=lambda x: (x.time, x.pitch, x.end, x.velocity))
             for note_o, note_a in zip(track_ogi.notes, track_aug.notes, strict=False):
                 if note_a.pitch != note_o.pitch + offsets[0]:
                     msg = (
@@ -84,8 +86,8 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     raise ValueError(msg)
             # We need to resort the tracks with the velocity key in third position
             # before checking their values.
-            track_ogi.notes.sort(key=lambda x: (x.start, x.pitch, x.velocity))
-            track_aug.notes.sort(key=lambda x: (x.start, x.pitch, x.velocity))
+            track_ogi.notes.sort(key=lambda x: (x.time, x.pitch, x.velocity))
+            track_aug.notes.sort(key=lambda x: (x.time, x.pitch, x.velocity))
             for note_o, note_a in zip(track_ogi.notes, track_aug.notes, strict=False):
                 if note_a.velocity not in [1, 127, note_o.velocity + offsets[1]]:
                     msg = (
