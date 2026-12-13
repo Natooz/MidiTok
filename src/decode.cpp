@@ -18,6 +18,21 @@ int MusicTokenizer::max_note_ticks(int ticks_per_beat) const {
     return time_token_to_ticks(*midi->options().max_duration, ticks_per_beat);
 }
 
+int MusicTokenizer::resolve_pitch(Kind kind, int value, PitchState& state) const {
+    if (kind == Kind::Interval)
+        value += state.onset;
+    if (kind == Kind::ChordInterval)
+        value += state.last;
+    const auto [low, high] =
+        kind == Kind::Drum ? settings.drums_pitch_range : settings.pitch_range;
+    if (value < low || value > high)
+        return -1;
+    if (kind != Kind::ChordInterval)
+        state.onset = value;
+    state.last = value;
+    return value;
+}
+
 Score MusicTokenizer::tokens_to_score(const std::vector<TokSequence>& streams,
                                       const Programs& programs) const {
     const auto* performance = dynamic_cast<const PerTok*>(this);
@@ -43,9 +58,7 @@ Score MusicTokenizer::tokens_to_score(const std::vector<TokSequence>& streams,
         std::map<std::pair<int, int>, std::deque<std::pair<int, int>>> active;
         int maximum = max_note_ticks(tpq);
         std::map<int, int> pedal_on;
-        std::array<int, 129> onset_pitch, last_pitch;
-        onset_pitch.fill(-128);
-        last_pitch.fill(-128);
+        std::array<PitchState, 129> pitches;
         int step = performance ? 1 : tpq / positions_per_beat;
         std::int64_t length = 4 * tpq, bar_number = 0;
         std::int64_t time = 0, start = 0, last_end = 0;
@@ -148,18 +161,9 @@ Score MusicTokenizer::tokens_to_score(const std::vector<TokSequence>& streams,
             case Kind::Interval:
             case Kind::ChordInterval: {
                 // PitchDrum selects a pitch range. Only program information sets the track type.
-                int note = value;
-                if (kind == Kind::Interval)
-                    note += onset_pitch[program + 1];
-                if (kind == Kind::ChordInterval)
-                    note += last_pitch[program + 1];
-                const auto [low, high] =
-                    kind == Kind::Drum ? settings.drums_pitch_range : settings.pitch_range;
-                if (note < low || note > high)
+                const int note = resolve_pitch(kind, value, pitches[program + 1]);
+                if (note < 0)
                     break;
-                if (kind != Kind::ChordInterval)
-                    onset_pitch[program + 1] = note;
-                last_pitch[program + 1] = note;
                 int intensity = 100;
                 if (settings.use_velocities) {
                     if (next >= ids.size() || tokens.at(ids[next]).kind != Kind::Velocity)

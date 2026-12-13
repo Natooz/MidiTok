@@ -169,9 +169,7 @@ void MusicTokenizer::pack_rows(TokSequence& stream, const Events& events, bool i
     }
     for (std::size_t i = 0; i < events.size();) {
         const auto kind = tokens.at(events[i].id).kind;
-        const auto count = variable_width && kind != Kind::Pitch && kind != Kind::Drum
-                               ? 3 + settings.use_tempos
-                               : fields.size();
+        const auto count = compound_width(kind);
         const auto metric =
             !ids_only && kind == Kind::Family ? tokens.at(events.at(i + 1).id).kind : Kind::Other;
         for (std::size_t col = 0; col < count; ++col) {

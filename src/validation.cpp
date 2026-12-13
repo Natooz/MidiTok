@@ -18,8 +18,12 @@ std::size_t MusicTokenizer::count_errors(std::span<const TokenId> ids) const {
     std::size_t errors = 0;
     int position = -1, program = 0;
     std::set<std::tuple<int, int, int>> pitches;
-    std::map<int, int> onset, last;
-    std::map<std::pair<int, int>, std::deque<std::int64_t>> active;
+    std::array<PitchState, 129> anchors;
+    struct Attack {
+        std::int64_t time;
+        bool counted;
+    };
+    std::map<std::pair<int, int>, std::deque<Attack>> active;
     std::int64_t time = 0;
     int step = division / positions_per_beat;
     int maximum = max_note_ticks(division);
@@ -42,22 +46,19 @@ std::size_t MusicTokenizer::count_errors(std::span<const TokenId> ids) const {
             if (starts.empty())
                 invalid = true;
             else {
-                invalid |= time - starts.front() > maximum;
+                const auto duration = time - starts.front().time;
+                invalid = duration == 0 || duration > maximum;
                 starts.pop_front();
             }
         } else if (kind == Kind::Program)
             program = value;
         else if (kind == Kind::Pitch || kind == Kind::Drum || kind == Kind::Interval ||
                  kind == Kind::ChordInterval) {
-            if (kind == Kind::Interval)
-                value += onset[program];
-            if (kind == Kind::ChordInterval)
-                value += last[program];
-            else
-                onset[program] = value;
-            last[program] = value;
-            if (note_on_off && has_duration[program + 1])
-                active[{program, value}].push_back(time);
+            value = resolve_pitch(kind, value, anchors[program + 1]);
+            if (value < 0) {
+                ++errors;
+                continue;
+            }
             if (settings.remove_duplicated_notes) {
                 // PerTok can play the same pitch twice within a single grid step.
                 int offset = 0;
@@ -66,11 +67,15 @@ std::size_t MusicTokenizer::count_errors(std::span<const TokenId> ids) const {
                 if (!pitches.emplace(program, value, offset).second)
                     invalid = true;
             }
+            if (note_on_off && has_duration[program + 1])
+                active[{program, value}].push_back({time, invalid});
         }
         errors += invalid;
     }
+    // A duplicated onset with no release is still a single bad token.
     for (const auto& [key, starts] : active)
-        errors += starts.size();
+        for (const auto& start : starts)
+            errors += !start.counted;
     return errors;
 }
 } // namespace miditok

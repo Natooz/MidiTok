@@ -197,3 +197,27 @@ def test_meter_change(kind: type[CPWord | Octuple]) -> None:
     assert [n.time for n in decoded.tracks[0].notes] == [0, 64, 88, 116]
     # Octuple carries tempo changes on the next note, CPWord on a metric row.
     assert [t.time for t in decoded.tempos] == [0, 40 if kind is CPWord else 64]
+
+
+def test_compound_array_errors() -> None:
+    """Distinguish a single matrix from a list of tracks and check field IDs."""
+    tokenizer = Octuple()
+    width = len(tokenizer.vocab)
+    assert tokenizer.tokens_errors(np.empty((0, width), dtype=np.uint32)) == 0
+    matrix = np.zeros((1, width), dtype=np.uint32)
+    assert tokenizer.tokens_errors(matrix) == 1
+    assert tokenizer.tokens_errors([matrix]) == [1]
+    with pytest.raises(TypeError, match="unsigned IDs"):
+        tokenizer.decode(TokSequence(ids=[[-1] * width]))
+    mumidi = MuMIDI()
+    padding = TokSequence(ids=[[0] * len(mumidi.vocab)])
+    assert mumidi.tokens_errors(padding) == 1
+    assert not mumidi.decode(padding).tracks
+    with pytest.raises(ValueError, match="width"):
+        mumidi.decode(
+            TokSequence(
+                tokens=[
+                    ["Bar_None", "BarPosEnc_0", "PositionPosEnc_None", "Velocity_63"]
+                ]
+            )
+        )

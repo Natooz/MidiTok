@@ -158,3 +158,37 @@ def test_dataset_outputs(tmp_path: Path) -> None:
         assert isinstance(duplicate_data, dict)
         assert "programs" not in duplicate_data
         assert tokenizer.load_tokens(duplicate) == tokenizer.encode(path)
+
+
+def test_duplicate_attacks_with_missing_releases() -> None:
+    """Count each bad onset once and release overlapping notes in arrival order."""
+    tokenizer = MIDILike(
+        TokenizerConfig(use_velocities=False, remove_duplicated_notes=True)
+    )
+    sequence = TokSequence(tokens=["NoteOn_60"] * 3)
+    assert tokenizer.tokens_errors(sequence) == 1
+    sequence.tokens.extend(["TimeShift_1.0.8", "NoteOff_60"])
+    assert tokenizer.tokens_errors(sequence) == 2 / 5
+    assert len(tokenizer.decode(sequence).tracks[0].notes) == 1
+
+
+def test_invalid_pitch_intervals() -> None:
+    """Unanchored and out-of-range intervals leave the last usable pitch intact."""
+    tokenizer = TSD(
+        TokenizerConfig(
+            pitch_range=(60, 62),
+            use_pitch_intervals=True,
+            use_velocities=False,
+            use_note_duration_programs=[],
+        )
+    )
+    sequence = TokSequence(
+        tokens=[
+            "PitchIntervalTime_1",
+            "Pitch_60",
+            "PitchIntervalChord_-1",
+            "PitchIntervalChord_2",
+        ]
+    )
+    assert tokenizer.tokens_errors(sequence) == 0.5
+    assert [n.pitch for n in tokenizer.decode(sequence).tracks[0].notes] == [60, 62]

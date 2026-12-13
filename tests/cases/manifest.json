@@ -3,7 +3,12 @@
     "tokenizer": "REMI",
     "config": "configs/compact.json",
     "score": "scores/two_bars.json",
-    "invalid": {"ids": [15, 14], "error_rate": 0.5}
+    "invalid": [
+      {"case": "backward position", "ids": [15, 14], "errors": 1, "notes": []},
+      {"case": "backward after note", "ids": [4, 15, 5, 8, 11, 14, 6, 9, 10], "errors": 1, "notes": [[60, 1, 2], [61, 0, 1]]},
+      {"case": "missing duration", "ids": [4, 14, 5, 8], "errors": 0, "notes": []},
+      {"case": "adjacent pitches", "ids": [5, 5], "errors": 0, "notes": []}
+    ]
   },
   "remi_pop909": {
     "tokenizer": "REMI",
@@ -33,28 +38,56 @@
   "beat_repeated_program": {
     "tokenizer": "BEAT",
     "config": "configs/beat.json",
-    "score": "scores/meter_change.json"
+    "score": "scores/meter_change.json",
+    "invalid": [
+      {"case": "zero interval", "ids": [4, 227, 5, 218, 67, 188, 216, 7, 188, 216], "errors": 1, "notes": [[60, 0, 8], [60, 0, 8]]},
+      {"case": "missing velocity", "ids": [4, 227, 5, 218, 67, 188], "errors": 0, "notes": []},
+      {"case": "negative pitch", "ids": [4, 227, 5, 218, 67, 188, 216, 68, 188, 216], "errors": 1, "notes": [[60, 0, 8]]}
+    ]
   },
   "tsd_two_streams": {
     "tokenizer": "TSD",
     "config": "configs/compact.json",
-    "score": "scores/duet.json"
+    "score": "scores/duet.json",
+    "invalid": [
+      {"case": "missing duration", "ids": [4, 7], "errors": 0, "notes": []},
+      {"case": "truncated second note", "ids": [4, 7, 10, 16, 5, 8], "errors": 0, "notes": [[60, 0, 2]]},
+      {"case": "allowed duplicate", "ids": [4, 7, 10, 4, 7, 10], "errors": 0, "notes": [[60, 0, 2], [60, 0, 2]]}
+    ]
   },
   "midilike_note_off": {
     "tokenizer": "MIDILike",
     "config": "configs/compact.json",
-    "score": "scores/two_bars.json"
+    "score": "scores/two_bars.json",
+    "invalid": [
+      {"case": "orphan release", "ids": [7], "errors": 1, "notes": []},
+      {"case": "unreleased", "ids": [4, 10], "errors": 1, "notes": []},
+      {"case": "second release", "ids": [4, 10, 13, 7, 7], "errors": 1, "notes": [[60, 0, 2]]},
+      {"case": "zero duration", "ids": [4, 10, 7], "errors": 1, "notes": [[60, 0, 0]]},
+      {"case": "unreleased pair", "ids": [4, 10, 4, 10], "errors": 2, "notes": []},
+      {"case": "overlap missing release", "ids": [4, 10, 13, 4, 10, 13, 7], "errors": 1, "notes": [[60, 0, 4]]}
+    ]
   },
   "structured_gaps": {
     "tokenizer": "Structured",
     "config": "configs/compact.json",
-    "score": "scores/two_bars.json"
+    "score": "scores/two_bars.json",
+    "invalid": [
+      {"case": "missing duration", "ids": [13, 4, 7], "errors": 0, "notes": []},
+      {"case": "partial chord", "ids": [13, 4, 7, 10, 13, 5, 8], "errors": 0, "notes": [[60, 0, 2]]}
+    ]
   },
   "mmm_tracks": {
     "tokenizer": "MMM",
     "config": "configs/programs.json",
     "options": {"base_tokenizer": "TSD"},
-    "score": "scores/duet.json"
+    "score": "scores/duet.json",
+    "invalid": [
+      {"case": "open track", "ids": [4, 23, 6, 9, 12], "errors": 0, "notes": [[60, 0, 2]]},
+      {"case": "truncated note", "ids": [4, 23, 6, 9, 5], "errors": 0, "notes": []},
+      {"case": "empty track", "ids": [4, 5], "errors": 0, "notes": []},
+      {"case": "implicit track end", "ids": [4, 23, 6, 9, 12, 4, 23, 6, 9, 12, 5], "errors": 0, "notes": [[60, 0, 2], [60, 0, 2]]}
+    ]
   },
   "pertok_offsets": {
     "tokenizer": "PerTok",
@@ -65,23 +98,45 @@
       "max_microtiming_shift": 0.125,
       "num_microtiming_bins": 30
     },
-    "score": "scores/performance.json"
+    "score": "scores/performance.json",
+    "invalid": [
+      {"case": "missing duration", "ids": [13, 5, 35, 8], "errors": 0, "notes": []},
+      {"case": "missing microtiming and velocity", "ids": [13, 5, 35, 8, 10, 4, 6], "errors": 0, "notes": [[60, 64, 60]]}
+    ]
   },
   "cpword_duet": {
     "tokenizer": "CPWord",
     "config": "configs/programs.json",
-    "score": "scores/duet.json"
+    "score": "scores/duet.json",
+    "invalid": [
+      {"case": "empty metric", "ids": [[4, 4, 4, 4, 4, 4]], "errors": 1, "notes": []},
+      {"case": "ignored duration", "ids": [[4, 5, 4, 4, 4, 4], [4, 6, 4, 4, 4, 4], [5, 4, 5, 5, 4, 5]], "errors": 1, "notes": []},
+      {"case": "ignored program", "ids": [[4, 5, 4, 4, 4, 4], [4, 6, 4, 4, 4, 4], [5, 4, 5, 5, 6, 4]], "errors": 1, "notes": []},
+      {"case": "backward position", "ids": [[4, 7, 4, 4, 4, 4], [5, 4, 5, 5, 6, 5], [4, 6, 4, 4, 4, 4]], "errors": 1, "notes": [[60, 1, 2]]}
+    ]
   },
   "octuple_bars": {
     "tokenizer": "Octuple",
     "config": "configs/programs.json",
     "options": {"max_bar_embedding": 4},
-    "score": "scores/duet.json"
+    "score": "scores/duet.json",
+    "invalid": [
+      {"case": "padding", "ids": [[0, 0, 0, 0, 0, 0]], "errors": 1, "notes": []},
+      {"case": "two backward positions", "ids": [[5, 5, 4, 5, 4, 5], [4, 4, 4, 4, 5, 4], [4, 4, 4, 4, 5, 4]], "errors": 2, "notes": [[61, 1, 1], [60, 0, 2], [60, 0, 2]]},
+      {"case": "backward bar", "ids": [[6, 5, 5, 5, 4, 4], [4, 4, 4, 4, 5, 4]], "errors": 1, "notes": [[62, 9, 1], [60, 0, 2]]},
+      {"case": "padded velocity", "ids": [[4, 4, 4, 4, 5, 4], [4, 5, 4, 0, 5, 4]], "errors": 1, "notes": [[60, 0, 2]]}
+    ]
   },
   "mumidi_ragged": {
     "tokenizer": "MuMIDI",
     "config": "configs/programs.json",
     "options": {"max_bar_embedding": 4},
-    "score": "scores/duet.json"
+    "score": "scores/duet.json",
+    "invalid": [
+      {"case": "short note", "ids": [[11, 4, 4], [12, 4, 5], [20, 4, 5], [4, 4, 5, 4]], "errors": 1, "notes": null},
+      {"case": "wrong position encoding", "ids": [[11, 4, 4], [12, 4, 6]], "errors": 1, "notes": []},
+      {"case": "padded duration", "ids": [[11, 4, 4], [12, 4, 5], [20, 4, 5], [4, 4, 5, 4, 0]], "errors": 1, "notes": []},
+      {"case": "repeated position", "ids": [[11, 4, 4], [12, 4, 5], [20, 4, 5], [4, 4, 5, 4, 5], [12, 4, 5]], "errors": 1, "notes": [[60, 0, 2]]}
+    ]
   }
 }

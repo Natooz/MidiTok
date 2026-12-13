@@ -49,14 +49,19 @@ jobs:
         run: |
           python -m pip install nlohmann-json==3.12.0
           json_include="$(python -c 'import nlohmann_json; print(nlohmann_json.get_include())')"
-          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
+          # Instrument Symusic, MidiTok and the consumer together on the Linux base build.
+          flags=()
+          if [[ "$RUNNER_OS" == Linux && "${{ inputs.python-version }}" == 3.10 ]]; then
+            flags+=("-DCMAKE_CXX_FLAGS_RELEASE=-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer")
+          fi
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release "${flags[@]}" \
             -DNLOHMANN_JSON_INCLUDE_DIR="$json_include" \
             -DMIDITOK_WITH_MODELS=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }} \
             -DMIDITOK_WITH_ABC=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }} \
             -DFETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
           cmake --build build/native --config Release --parallel 3
           cmake --install build/native --config Release --prefix build/prefix
-          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release \
+          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release "${flags[@]}" \
             -DNLOHMANN_JSON_INCLUDE_DIR="$json_include" \
             -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build/prefix"
           cmake --build build/consumer --config Release
