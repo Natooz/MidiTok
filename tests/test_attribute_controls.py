@@ -74,7 +74,9 @@ def test_attribute_controls_computation(
     tokenizer: miditok.MusicTokenizer = getattr(miditok, tokenization)(
         tokenizer_config=miditok.TokenizerConfig(**tokenizer_params)
     )
-    score = Score(file_path)
+    score = (
+        Score.read_midi(file_path) if hasattr(Score, "read_midi") else Score(file_path)
+    )
     score = tokenizer.preprocess_score(score)
 
     # Set attribute controls indexes

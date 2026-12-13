@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from symusic import Score
-
 from .attribute_controls import create_random_ac_indexes
 from .classes import TokSequence
 from .constants import SCORE_LOADING_EXCEPTION
@@ -14,7 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from .midi_tokenizer import MusicTokenizer
+    from . import MusicTokenizer
 
 
 class TokTrainingIterator:
@@ -59,9 +57,18 @@ class TokTrainingIterator:
         :param path: path to the file to load.
         :return: the byte representation of the file.
         """
+        from symusic import Score
+
         # Load and tokenize file
         try:
-            score = Score(path)
+            if hasattr(Score, "read_midi"):
+                score = (
+                    Score.read_abc(path)
+                    if str(path).lower().endswith(".abc")
+                    else Score.read_midi(path)
+                )
+            else:
+                score = Score(path)
         except SCORE_LOADING_EXCEPTION:
             return []
 
@@ -109,16 +116,11 @@ class TokTrainingIterator:
                     new_seqs += seq.split_per_beats()
             tokseq = [seq for seq in new_seqs if len(seq) > 0]
 
-        # Convert ids to bytes for training
-        if isinstance(tokseq, TokSequence):
-            token_ids = tokseq.ids
-        else:
-            token_ids = [seq.ids for seq in tokseq]
-        bytes_ = self.tokenizer._ids_to_bytes(token_ids, as_one_str=True)
-        if isinstance(bytes_, str):
-            bytes_ = [bytes_]
-
-        return bytes_
+        # Keep each stream or subdivision as a separate training word.
+        streams = [tokseq] if isinstance(tokseq, TokSequence) else tokseq
+        return [
+            self.tokenizer._ids_to_bytes(seq.ids, as_one_str=True) for seq in streams
+        ]
 
     def __len__(self) -> int:
         """

@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["scikit-build-core>=0.10", "nanobind>=3.1", "nlohmann-json>=3.12"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "miditok"
-version = "3.1.1"
+version = "4.0.0a1"
 description = "MIDI / symbolic music tokenizers for Deep Learning models."
 readme = {file = "README.md", content-type = "text/markdown"}
 license = {file = "LICENSE"}
@@ -34,29 +34,27 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
-    "Operating System :: OS Independent",
+    "Programming Language :: C++",
 ]
-dependencies = [
-    "numpy>=1.19",
-    "symusic>=0.5.0,<0.7",
-    "tqdm",
-    "tokenizers>=0.13.0",
-    "huggingface_hub>=0.16.4",
-]
+dependencies = ["numpy", "symusic>=0.7"]
 
 [project.optional-dependencies]
-tests = [
-    "pytest-cov",
-    "pytest-xdist[psutil]",
-    "torch",
-    "miditoolkit",
+tests = ["pytest", "tqdm"]
+abc = ["symusic[abc]>=0.7"]
+
+[tool.scikit-build]
+wheel.packages = []
+cmake.define.MIDITOK_BUILD_PYTHON = "ON"
+cmake.define.MIDITOK_WITH_MODELS = "ON"
+sdist.include = ["tests/MIDIs_one_track/POP909_008.mid"]
+sdist.exclude = [
+    "uv.lock", "src/uv.lock", "build/**", "tests/MIDIs*/**", "tests/abc_files/**",
+    "colab-notebooks/**", "benchmarks/**",
 ]
-docs = [
-    "furo",  # theme
-    "sphinx-copybutton",
-    "torch",  # for pytorch_data module
-    # "sphinxcontrib-tikz",
-]
+
+# Use the same native and Python Symusic revision until 0.7 is on PyPI.
+[tool.uv.sources]
+symusic = { git = "https://github.com/Yikai-Liao/symusic.git", rev = "496fca49e8244cd92d06c62f16719bad51a9bd36" }
 
 [dependency-groups]
 # Tools used to run checks locally, mirroring what the CI workflows enforce.
@@ -72,20 +70,13 @@ Repository = "https://github.com/Natooz/MidiTok.git"
 Documentation = "https://miditok.readthedocs.io"
 Issues = "https://github.com/Natooz/MidiTok/issues"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/miditok"]
-only-packages = true
-
-[tool.hatch.version]
-path = "src/miditok/__init__.py"
-
 [tool.ty.environment]
 python-version = "3.14"
 python-platform = "all"
-root = ["./src"]
+root = ["."]
 
 [tool.ty.src]
-include = ["src", "tests"]
+include = ["bindings/python/docstrings.py", "tests/native"]
 
 [tool.ty.rules]
 blanket-ignore-comment = "error"
@@ -96,7 +87,7 @@ unused-ignore-comment = "error"
 unused-type-ignore-comment = "error"
 
 [tool.pytest.ini_options]
-pythonpath = "src"
+testpaths = ["tests/native", "tests/test_remi_reference.py"]
 addopts = [
     "--import-mode=importlib",
 ]
@@ -222,3 +213,5 @@ ignore = [
 ]
 "tests/test_*.py" = ["D103"]  # no need to document pytest methods
 "docs/conf.py" = ["INP001"]  # not a package
+"tests/native/**" = ["D103", "INP001"]
+"bindings/python/docstrings.py" = ["INP001"]

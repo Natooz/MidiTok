@@ -1,0 +1,33 @@
+# Isolated 3.x reference for parity tests during the native port.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "miditok"
+version = "3.1.1"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.19",
+    "symusic>=0.5.0,<0.7",
+    "tqdm",
+    "tokenizers>=0.13.0",
+    "huggingface_hub>=0.16.4",
+]
+
+[project.optional-dependencies]
+tests = [
+    "pytest-cov",
+    "pytest-xdist[psutil]",
+    "torch",
+    "miditoolkit",
+]
+docs = [
+    "furo",  # theme
+    "sphinx-copybutton",
+    "torch",  # for pytorch_data module
+    # "sphinxcontrib-tikz",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["miditok"]

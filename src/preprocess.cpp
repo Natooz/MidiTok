@@ -1,0 +1,230 @@
+#include "timing.h"
+#include <cmath>
+#include <tuple>
+
+namespace miditok {
+using namespace detail;
+Score MusicTokenizer::preprocess_score(const Score& input) const {
+    const auto& c = settings;
+    auto changes = input.time_signatures;
+    std::erase_if(changes, [&](const auto& ts) {
+        return !meter_ids.contains({ts.numerator, ts.denominator});
+    });
+    sort_time(changes);
+    if (changes.empty() || changes.front().time != 0)
+        changes.emplace(changes.begin(), 0, 4, 4);
+    int max_den = 4;
+    for (const auto& ts : changes)
+        max_den = std::max(max_den, int(ts.denominator));
+    Score score(positions_per_beat * max_den / 4);
+    // REMI rounds durations independently from onsets, unlike Score::resample.
+    auto rescale = [&](int value) {
+        return tick((std::int64_t(value) * score.tpq() + input.tpq() / 2) / input.tpq());
+    };
+    // Delay mid-bar changes to the next bar. The final change at a tick wins.
+    auto& meters = score.time_signatures;
+    for (auto ts : changes) {
+        ts.time = rescale(ts.time);
+        if (!meters.empty()) {
+            const auto& prev = meters.back();
+            if (prev.numerator == ts.numerator && prev.denominator == ts.denominator)
+                continue;
+            const auto length = std::int64_t(score.tpq()) * 4 / prev.denominator * prev.numerator;
+            const auto distance = std::max(0, ts.time - prev.time);
+            ts.time = tick(prev.time + (distance + length - 1) / length * length);
+            if (ts.time == prev.time)
+                meters.pop_back();
+            if (!meters.empty() && meters.back().numerator == ts.numerator &&
+                meters.back().denominator == ts.denominator)
+                continue;
+        }
+        meters.push_back(ts);
+    }
+    auto step_at = [&](int t) { return beat(score, t) / positions_per_beat; };
+    auto quantize = [&](int value) {
+        const auto& ts = meter_at(score, value);
+        const int step = max_den / ts.denominator;
+        if (step == 1)
+            return value;
+        return tick(ts.time + std::int64_t(std::nearbyint(double(value - ts.time) / step)) * step);
+    };
+    auto length = [&](int time, int ticks) {
+        int step = step_at(time);
+        return durations[nearest(durations, ticks, step)] * step;
+    };
+    // Quantize global metadata before coalescing changes at identical ticks.
+    if (c.use_tempos) {
+        auto tempos_in = input.tempos;
+        sort_time(tempos_in);
+        for (auto event : tempos_in) {
+            event.time = quantize(rescale(event.time));
+            event.mspq = *std::min_element(tempo_mspq.begin(), tempo_mspq.end(), [&](int a, int b) {
+                return std::abs(a - event.mspq) < std::abs(b - event.mspq);
+            });
+            if (!score.tempos.empty() && score.tempos.back().time == event.time)
+                score.tempos.pop_back();
+            if (!c.delete_equal_successive_tempo_changes || score.tempos.empty() ||
+                score.tempos.back().mspq != event.mspq)
+                score.tempos.push_back(event);
+        }
+        const auto initial = Tempo::from_qpm(0, default_tempo);
+        if (!score.tempos.empty() && c.delete_equal_successive_tempo_changes &&
+            score.tempos.front().mspq == initial.mspq)
+            score.tempos.front().time = 0;
+        if (score.tempos.empty() || score.tempos.front().time != 0)
+            score.tempos.insert(score.tempos.begin(), initial);
+    }
+    if (c.use_key_signatures) {
+        auto keys = input.key_signatures;
+        sort_time(keys);
+        for (auto event : keys) {
+            event.time = quantize(rescale(event.time));
+            if (!score.key_signatures.empty() && score.key_signatures.back().time == event.time)
+                score.key_signatures.pop_back();
+            score.key_signatures.push_back(event);
+        }
+        if (score.key_signatures.empty() || score.key_signatures.front().time != 0)
+            score.key_signatures.emplace(score.key_signatures.begin(), 0, 0, false);
+    }
+
+    std::map<int, std::size_t> merged;
+    std::set<int> merged_programs;
+    for (const auto& source : input.tracks) {
+        const int program = source.is_drum ? -1 : source.program;
+        if (c.use_programs &&
+            std::find(c.programs.begin(), c.programs.end(), program) == c.programs.end())
+            continue;
+        auto index = score.tracks.size();
+        if (one_token_stream())
+            index = merged.try_emplace(program, index).first->second;
+        if (index == score.tracks.size())
+            score.tracks.emplace_back(source.name, source.program, source.is_drum);
+        else
+            merged_programs.insert(program);
+        auto& track = score.tracks[index];
+        const auto [low, high] =
+            source.is_drum && c.use_pitchdrum_tokens ? c.drums_pitch_range : c.pitch_range;
+        track.notes.reserve(track.notes.size() + source.notes.size());
+        for (auto note : source.notes) {
+            if (note.pitch < low || note.pitch > high)
+                continue;
+            note.time = rescale(note.time);
+            note.duration = std::max(1, rescale(note.duration));
+            track.notes.push_back(note);
+        }
+        if (c.use_pitch_bends)
+            for (auto pb : source.pitch_bends) {
+                pb.time = quantize(rescale(pb.time));
+                pb.value = bends[nearest(bends, pb.value)];
+                track.pitch_bends.push_back(pb);
+            }
+        if (c.use_control_changes) {
+            // Preserve command sequences and collisions introduced by resampling.
+            auto messages = source.controls;
+            sort_time(messages);
+            int previous = -1, previous_time = -1, previous_value = -1;
+            for (auto cc : messages) {
+                int original_time = cc.time;
+                auto it = controls.find(cc.number);
+                if (it != controls.end()) {
+                    const auto& bins = it->second;
+                    cc.value = bins[nearest(bins, cc.value)];
+                    const bool absolute = absolute_controller(cc.number);
+                    if (!absolute || previous != cc.number || previous_time != original_time ||
+                        previous_value != cc.value) {
+                        cc.time = quantize(rescale(cc.time));
+                        track.controls.push_back(cc);
+                    }
+                }
+                previous = cc.number;
+                previous_time = original_time;
+                previous_value = cc.value;
+            }
+        }
+        if (c.use_sustain_pedals) {
+            // Symusic 0.7 derives pedals from CC64. Merge touching spans after quantization.
+            for (auto pedal : source.pedals()) {
+                int start = rescale(pedal.time);
+                const int duration_ticks = std::max(1, rescale(pedal.duration));
+                int stop = tick(std::int64_t(start) + duration_ticks);
+                start = quantize(start);
+                stop = c.sustain_pedal_duration
+                           ? tick(std::int64_t(start) + duration_ticks)
+                           : std::max(quantize(stop), tick(std::int64_t(start) + step_at(start)));
+                track.controls.emplace_back(start, 64, 127);
+                track.controls.emplace_back(stop, 64, 0);
+            }
+        }
+    }
+    for (auto& track : score.tracks) {
+        auto& notes = track.notes;
+        int program = track.is_drum ? -1 : track.program;
+        // Symusic 0.6 sorted merged notes before velocity and duration quantization.
+        if (merged_programs.contains(program))
+            std::stable_sort(notes.begin(), notes.end(), [](auto& a, auto& b) {
+                return std::tie(a.time, a.duration, a.pitch, a.velocity) <
+                       std::tie(b.time, b.duration, b.pitch, b.velocity);
+            });
+        else
+            sort_time(notes);
+        for (auto& note : notes) {
+            note.time = quantize(note.time);
+            if (has_duration[program + 1])
+                note.duration = length(note.time, note.duration);
+            if (c.use_velocities)
+                note.velocity = velocities[nearest(velocities, note.velocity)];
+        }
+        if (c.remove_duplicated_notes) {
+            std::sort(notes.begin(), notes.end(), [](auto& a, auto& b) {
+                return std::tie(a.time, a.pitch, a.duration, a.velocity) <
+                       std::tie(b.time, b.pitch, b.duration, b.velocity);
+            });
+            notes.erase(std::unique(notes.begin(), notes.end(),
+                                    [](const auto& a, const auto& b) {
+                                        return a.time == b.time && a.pitch == b.pitch;
+                                    }),
+                        notes.end());
+        }
+        auto& bends_out = track.pitch_bends;
+        sort_time(bends_out);
+        std::size_t count = 0;
+        for (auto pb : bends_out) {
+            if (count && bends_out[count - 1].time == pb.time) {
+                if (std::abs(pb.value) > std::abs(bends_out[count - 1].value))
+                    bends_out[count - 1] = pb;
+            } else
+                bends_out[count++] = pb;
+        }
+        bends_out.resize(count);
+        sort_time(track.controls);
+        if (c.use_sustain_pedals) {
+            std::vector<Range> spans;
+            int active = 0, start = 0;
+            for (auto cc : track.controls)
+                if (cc.number == 64) {
+                    if (cc.value >= 64) {
+                        if (active++ == 0)
+                            start = cc.time;
+                    } else if (--active == 0) {
+                        if (!spans.empty() && spans.back().second == start)
+                            spans.back().second = cc.time;
+                        else
+                            spans.emplace_back(start, cc.time);
+                    }
+                }
+            std::erase_if(track.controls, [](auto cc) { return cc.number == 64; });
+            for (auto [on, off] : spans) {
+                if (c.sustain_pedal_duration)
+                    off = tick(std::int64_t(on) + length(on, off - on));
+                track.controls.emplace_back(on, 64, 127);
+                track.controls.emplace_back(off, 64, 0);
+            }
+            sort_time(track.controls);
+        }
+    }
+    std::erase_if(score.tracks, [](const auto& track) {
+        return track.notes.empty() && track.controls.empty() && track.pitch_bends.empty();
+    });
+    return score;
+}
+} // namespace miditok

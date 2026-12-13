@@ -33,6 +33,6 @@ sphinx:
 python:
   install:
     - method: pip
-      path: .
+      path: src
       extra_requirements:
         - docs

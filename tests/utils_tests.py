@@ -12,7 +12,6 @@ from symusic import (
     Pedal,
     Score,
     Tempo,
-    TextMeta,
     TimeSignature,
     Track,
 )
@@ -25,7 +24,6 @@ from miditok.constants import (
     TIME_SIGNATURE_RANGE,
     USE_NOTE_DURATION_PROGRAMS,
 )
-from miditok.utils import get_bars_ticks, get_beats_ticks
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -58,8 +56,13 @@ MIDI_PATHS_ONE_TRACK_HARD = [
 ]
 
 # TOKENIZATIONS
-ALL_TOKENIZATIONS = miditok.tokenizations.__all__
-TOKENIZATIONS_TRAIN = ["REMI", "TSD", "MMM"]
+# The installed 4.x wheel currently exposes REMI. Keep the full 3.x matrix.
+if hasattr(Score, "read_midi"):
+    ALL_TOKENIZATIONS = ["REMI"]
+    TOKENIZATIONS_TRAIN = ["REMI"]
+else:
+    ALL_TOKENIZATIONS = miditok.tokenizations.__all__
+    TOKENIZATIONS_TRAIN = ["REMI", "TSD", "MMM"]
 TRAINING_MODELS = ["BPE", "Unigram", "WordPiece"]
 
 # TOK CONFIG PARAMS
@@ -263,7 +266,7 @@ def adapt_ref_score_for_tests_assertion(
     # BEAT assigns each onset the mean active velocity of its pitch in that beat.
     # Compute the reference from note/beat intersections, independently of patterns.
     if tokenization == "BEAT" and tokenizer.config.use_velocities:
-        beats = get_beats_ticks(score)
+        beats = miditok.utils.get_beats_ticks(score)
         last_time_sig = next(
             ts for ts in reversed(score.time_signatures) if ts.time <= beats[-1]
         )
@@ -542,6 +545,8 @@ def check_scores_equals(
     )
 
     if len(errors) > 0:
+        from symusic import TextMeta
+
         has_errors = True
         for e, track_err in enumerate(errors):
             if track_err[1] != "num_notes":
@@ -790,16 +795,19 @@ def check_control_tokens_are_well_inserted(
     errors = []
 
     # If MMM split the token sequence per track
-    if isinstance(tokenizer, miditok.MMM):
+    if hasattr(miditok, "MMM") and isinstance(tokenizer, miditok.MMM):
         tokens = tokenizer.split_tokseq_per_track(tokens, keep_track_tokens=True)
 
-    ticks_bars = get_bars_ticks(score, only_notes_onsets=True)
-    ticks_beats = get_beats_ticks(score, only_notes_onsets=True)
+    if hasattr(Score, "read_midi"):
+        ticks_bars, ticks_beats = miditok._core._split_ticks(score)
+    else:
+        ticks_bars = miditok.utils.get_bars_ticks(score, only_notes_onsets=True)
+        ticks_beats = miditok.utils.get_beats_ticks(score, only_notes_onsets=True)
     for track_idx, acs in ac_indexes.items():
         for ac_idx, tracks_bars_idx in acs.items():
             controls = tokenizer.attribute_controls[ac_idx].compute(
                 score.tracks[track_idx],
-                score.ticks_per_quarter,
+                score.tpq,
                 ticks_bars,
                 ticks_beats,
                 tracks_bars_idx,

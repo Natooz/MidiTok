@@ -1,0 +1,290 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <symusic/score.h>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+namespace miditok {
+using Score = symusic::Score<symusic::Tick>;
+using Track = Score::track_type;
+using TokenId = std::uint32_t;
+using Range = std::pair<int, int>;
+using Resolution = std::map<Range, int>;
+using Programs = std::vector<std::pair<int, bool>>;
+using Graph = std::map<std::string, std::set<std::string>>;
+using ControlIndexes = std::map<int, std::map<int, std::vector<int>>>;
+
+/// Shared quantization settings. Pitch limits are inclusive and beat ranges are half-open.
+struct TokenizerConfig {
+    Range pitch_range{21, 109}, drums_pitch_range{27, 88};
+    Resolution beat_res{{{0, 4}, 8}, {{4, 12}, 4}},
+        beat_res_rest{{{0, 1}, 8}, {{1, 2}, 4}, {{2, 12}, 2}};
+    int num_velocities = 32;
+    std::vector<std::string> special_tokens{"PAD", "BOS", "EOS", "MASK"};
+    bool use_velocities = true, use_pitchdrum_tokens = true, use_time_signatures = true;
+    bool use_programs = false, one_token_stream_for_programs = true, program_changes = false;
+    bool remove_duplicated_notes = false, use_pitch_intervals = false;
+    int max_pitch_interval = 16;
+    double pitch_intervals_max_time_dist = 1, default_note_duration = 0.5;
+    static std::vector<int> all_programs();
+    std::vector<int> programs = all_programs(), use_note_duration_programs = all_programs();
+    bool use_chords = false, chord_tokens_with_root_note = false;
+    std::optional<Range> chord_unknown;
+    std::vector<std::pair<std::string, std::vector<int>>> chord_maps{
+        {"min", {0, 3, 7}},          {"maj", {0, 4, 7}},         {"dim", {0, 3, 6}},
+        {"aug", {0, 4, 8}},          {"sus2", {0, 2, 7}},        {"sus4", {0, 5, 7}},
+        {"7dom", {0, 4, 7, 10}},     {"7min", {0, 3, 7, 10}},    {"7maj", {0, 4, 7, 11}},
+        {"7halfdim", {0, 3, 6, 10}}, {"7dim", {0, 3, 6, 9}},     {"7aug", {0, 4, 8, 11}},
+        {"9maj", {0, 4, 7, 10, 14}}, {"9min", {0, 4, 7, 10, 13}}};
+    bool use_rests = false, use_tempos = false, log_tempos = false;
+    int num_tempos = 32;
+    std::pair<double, double> tempo_range{40, 250};
+    bool delete_equal_successive_tempo_changes = false,
+         delete_equal_successive_time_sig_changes = false;
+    std::vector<std::pair<int, std::vector<int>>> time_signature_range{{8, {3, 12, 6}},
+                                                                       {4, {5, 6, 3, 2, 1, 4}}};
+    bool use_key_signatures = false, use_sustain_pedals = false, sustain_pedal_duration = false;
+    bool use_pitch_bends = false, use_control_changes = false;
+    std::array<int, 3> pitch_bend_range{-8192, 8191, 32};
+    int control_change_n_bins = 32;
+    std::set<int> control_change_numbers{
+        0,  1,  2,  4,  5,  6,  7,  8,  10,  11,  32,  33,  34,  36,  37,  38,  39,  40,
+        42, 43, 64, 65, 66, 67, 68, 69, 70,  71,  72,  73,  74,  75,  76,  77,  78,  84,
+        88, 91, 92, 93, 94, 95, 96, 97, 100, 101, 120, 121, 122, 123, 124, 125, 126, 127};
+    bool ac_polyphony_track = false, ac_polyphony_bar = false, ac_pitch_class_bar = false;
+    bool ac_note_density_track = false, ac_note_density_bar = false, ac_note_duration_bar = false;
+    bool ac_note_duration_track = false, ac_repetition_track = false;
+    int ac_polyphony_min = 1, ac_polyphony_max = 6, ac_note_density_bar_max = 18;
+    int ac_note_density_track_min = 0, ac_note_density_track_max = 18;
+    int ac_repetition_track_num_consec_bars = 4, ac_repetition_track_num_bins = 10;
+    std::string encode_ids_split = "bar";
+    /// Exchange configuration with the Python adapter and saved artifacts.
+    std::string to_json() const;
+    static TokenizerConfig from_json(const std::string& data);
+};
+
+/// One token with its musical time, instrument and optional debug information.
+struct Event {
+    std::string type_;
+    std::variant<int, double, std::string> value;
+    int time = -1, program = 0;
+    std::variant<int, std::string> desc = 0;
+};
+
+/// Owned IDs for one stream, with labels, events and split points for full encodings.
+struct TokSequence {
+    std::vector<TokenId> ids;
+    std::vector<std::string> tokens;
+    std::vector<Event> events;
+    std::vector<int> ticks_bars, ticks_beats;
+    bool are_ids_encoded = false;
+    std::size_t width = 1;
+    std::vector<std::size_t> row_offsets;
+};
+
+/// Numeric event used by the native pipeline. A pitch carries its release tick.
+struct TokenEvent {
+    TokenId id;
+    int time, program = 0, end = 0;
+};
+using Events = std::vector<TokenEvent>;
+
+/// WordPiece maps words exceeding the limit to the unknown base token.
+/// Defaults are 100 characters per beat or 400 otherwise, with PAD as unknown.
+struct TrainingOptions {
+    std::optional<std::size_t> max_input_chars_per_word;
+    std::optional<TokenId> unk_token;
+    std::uint64_t min_frequency = 0;
+};
+
+/// Base interface for encoding tick-based Symusic scores and MIDI files.
+class MusicTokenizer {
+  public:
+    virtual ~MusicTokenizer() = default;
+    /// Quantize a copy of the input and filter unsupported events and instruments.
+    Score preprocess_score(const Score& input) const;
+    /// Encode a score or MIDI file with IDs, token labels, events and timing metadata.
+    std::vector<TokSequence> encode(const Score& score, bool apply_model = true,
+                                    bool no_preprocess_score = false,
+                                    const ControlIndexes& controls = {}) const;
+    std::vector<TokSequence> encode(const std::filesystem::path& path,
+                                    bool apply_model = true) const;
+    /// Encode a score or MIDI file as contiguous unsigned 32-bit IDs without constructing labels or
+    /// events.
+    std::vector<TokSequence> encode_ids(const Score& score, bool apply_model = true,
+                                        bool no_preprocess_score = false,
+                                        const ControlIndexes& controls = {}) const;
+    std::vector<TokSequence> encode_ids(const std::filesystem::path& path,
+                                        bool apply_model = true) const;
+    /// Reconstruct a tick-based Symusic score from full sequences or ID streams.
+    Score decode(const std::vector<TokSequence>& streams, const Programs& programs = {}) const;
+    /// Return the effective settings copied at construction.
+    const TokenizerConfig& config() const { return settings; }
+    /// Whether all instruments share one stream.
+    bool one_token_stream() const {
+        return settings.use_programs && settings.one_token_stream_for_programs;
+    }
+    /// Read-only mapping from labels to base IDs.
+    const auto& vocab() const { return vocabulary; }
+    /// Return the ID of an existing label.
+    TokenId token_to_id(const std::string& token) const { return vocabulary.at(token); }
+    /// Return the token label for a base ID.
+    const std::string& id_to_token(TokenId id) const { return labels.at(id); }
+    /// Append a token without changing existing IDs. Return its ID.
+    TokenId add_to_vocab(const std::string& token);
+    /// Return all base IDs belonging to a token type in insertion order.
+    std::vector<TokenId> token_ids_of_type(const std::string& type) const;
+    /// Report the fraction of invalid transitions, duplicate pitches and reversed positions.
+    double tokens_errors(const TokSequence& stream) const;
+    const Graph& tokens_types_graph() const { return graph; }
+    int time_division() const { return division; }
+    const auto& velocity_bins() const { return velocities; }
+    const auto& tempo_bins() const { return tempos; }
+    const auto& bend_bins() const { return bends; }
+    const auto& control_bins() const { return controls; }
+    const auto& meters() const { return signatures; }
+    /// Return bar and beat starts through the last onset.
+    static std::pair<std::vector<int>, std::vector<int>> split_ticks(const Score& score);
+    const auto& attribute_controls() const { return attributes; }
+    /// Convert between native events and the editable representation used by extensions.
+    Event to_event(TokenEvent event) const;
+    TokenEvent from_event(const Event& event) const;
+    /// Fill missing labels or IDs without overwriting existing sequence data.
+    void complete_sequence(TokSequence& stream) const;
+    /// Train BPE, WordPiece or Unigram from streams of base tokens.
+    void train(std::size_t vocab_size, const std::string& model,
+               const std::vector<TokSequence>& samples, TrainingOptions options = {});
+    void train(std::size_t vocab_size, const std::string& model,
+               const std::vector<std::filesystem::path>& files, TrainingOptions options = {});
+    const auto& trained_model_name() const { return model_name; }
+    bool is_trained() const { return bool(learned); }
+    const auto& vocab_model() const { return model_vocab; }
+    /// Compress the IDs of a sequence in place.
+    void encode_token_ids(TokSequence& stream) const;
+    /// Restore the base IDs of an encoded sequence in place.
+    void decode_token_ids(TokSequence& stream) const;
+    /// Save stream IDs and learned-ID flags with optional JSON metadata.
+    static void save_tokens(const std::vector<TokSequence>& streams,
+                            const std::filesystem::path& path, const std::string& metadata = "{}");
+    /// Read saved ID streams and restore their learned-ID flags.
+    static std::vector<TokSequence> load_tokens(const std::filesystem::path& path);
+
+  protected:
+    explicit MusicTokenizer(TokenizerConfig config);
+    /// Build the vocabulary, controls and transitions from the most-derived constructor.
+    void initialize_vocabulary();
+    virtual Events create_global_events(const Score& score) const;
+    virtual Events create_track_events(const Score& score, std::size_t track) const;
+    virtual Events add_time_events(const Events& events, int tpq) const = 0;
+    virtual Score tokens_to_score(const std::vector<TokSequence>& streams,
+                                  const Programs& programs) const = 0;
+    virtual std::vector<TokSequence> score_to_tokens(const Score& score, bool ids_only,
+                                                     bool apply_model,
+                                                     const ControlIndexes& indexes) const;
+    virtual Graph create_token_types_graph() const = 0;
+    virtual void create_base_vocabulary() = 0;
+    enum class Kind {
+        Other,
+        Bar,
+        BarEnd,
+        Position,
+        Pitch,
+        Drum,
+        Interval,
+        ChordInterval,
+        Velocity,
+        Duration,
+        Rest,
+        Chord,
+        Tempo,
+        Meter,
+        Key,
+        Program,
+        Pedal,
+        PedalOff,
+        Bend,
+        Control,
+        BarAttribute,
+        TrackAttribute
+    };
+    struct Token {
+        Kind kind;
+        int value = 0, extra = 0;
+    };
+    TokenId add(std::string label, Kind kind, int value = 0, int extra = 0);
+    void add_note_tokens();
+    void add_additional_tokens();
+    void add_attributes();
+    virtual Events attribute_events(const Score& score, std::size_t track,
+                                    const std::vector<int>& bars, const std::vector<int>& beats,
+                                    const std::map<int, std::vector<int>>& selected) const;
+    void load_model(std::string json);
+    std::string model_json;
+    TokenizerConfig settings;
+    int positions_per_beat = 0, division = 0;
+    std::vector<int> velocities, durations, rests, bends, tempo_mspq;
+    std::vector<double> tempos;
+    double default_tempo = 120;
+    std::map<int, std::vector<int>> controls;
+    std::vector<Range> signatures;
+    std::vector<std::string> attributes;
+    std::map<Range, TokenId> meter_ids;
+    std::map<int, TokenId> cc_ids;
+    std::array<TokenId, 129> program_ids{}, pedal_ids{}, off_ids{};
+    std::array<bool, 129> has_duration{};
+    TokenId pitch{}, velocity{}, duration{}, drum{}, interval{}, chord_interval{}, rest{}, tempo{},
+        bend{}, key{}, chord{};
+    std::vector<Token> tokens;
+    std::vector<std::string> labels;
+    Graph graph;
+
+  private:
+    std::unordered_map<std::string, TokenId> vocabulary;
+    std::unordered_map<std::string, std::vector<TokenId>> type_ids;
+    void open_model(const std::string& source, std::size_t size, const std::vector<TokenId>& ids,
+                    TrainingOptions options = {});
+    void compress(TokSequence& stream, const Events& timed, const std::vector<int>& ticks) const;
+    std::string model_name;
+    std::shared_ptr<void> learned;
+    std::map<std::string, TokenId> model_vocab;
+    std::vector<std::vector<TokenId>> expansions;
+};
+
+/// Represent notes by bar, position, pitch, optional velocity and duration (REMI).
+class REMI : public MusicTokenizer {
+  public:
+    /// Number bars up to a vocabulary limit, mark bar ends or include trailing bars.
+    struct Options {
+        std::optional<int> max_bar_embedding;
+        bool use_bar_end_tokens = false, add_trailing_bars = false;
+    };
+    explicit REMI(TokenizerConfig config = {});
+    REMI(TokenizerConfig config, Options options);
+    const Options& options() const { return bar_options; }
+    /// Save a versioned tokenizer, including vocabulary additions and learned IDs.
+    void save(const std::filesystem::path& path) const;
+    static REMI load(const std::filesystem::path& path);
+
+  protected:
+    /// Subclasses overriding vocabulary or graph creation call initialize_vocabulary themselves.
+    struct DeferInitialization {};
+    REMI(TokenizerConfig config, Options options, DeferInitialization);
+    void create_base_vocabulary() override;
+    Graph create_token_types_graph() const override;
+    Events add_time_events(const Events& events, int tpq) const override;
+    Score tokens_to_score(const std::vector<TokSequence>& streams,
+                          const Programs& programs) const override;
+
+  private:
+    Options bar_options;
+    TokenId bar{}, bar_end{}, position{};
+};
+} // namespace miditok

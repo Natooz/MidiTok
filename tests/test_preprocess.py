@@ -25,6 +25,7 @@ from .utils_tests import MIDI_PATHS_ALL, adjust_tok_params_for_tests
 if TYPE_CHECKING:
     from pathlib import Path
 
+NATIVE = hasattr(Score, "read_midi")
 CONFIG_KWARGS = {
     "use_tempos": True,
     "use_time_signatures": True,
@@ -78,7 +79,7 @@ def test_global_changes_across_time_signatures(tokenization: str) -> None:
             delete_equal_successive_tempo_changes=False,
         )
     )
-    score = Score(16)
+    score = Score(tpq=16) if NATIVE else Score(16)
     score.time_signatures = [
         TimeSignature(0, 3, 16),
         TimeSignature(12, 2, 2),
@@ -89,7 +90,8 @@ def test_global_changes_across_time_signatures(tokenization: str) -> None:
     keys = [1, 2, 3, 4, 5, 6, -1, -2, -3]
     tempos = [60, 120, 180, 60, 120, 180, 60, 120, 180]
     score.key_signatures = [
-        KeySignature(time, key, 0) for time, key in zip(times, keys, strict=True)
+        KeySignature(time, key, False)  # noqa: FBT003
+        for time, key in zip(times, keys, strict=True)
     ]
     score.tempos = [
         Tempo(time, tempo) for time, tempo in zip(times, tempos, strict=True)
@@ -107,20 +109,20 @@ def test_global_changes_across_time_signatures(tokenization: str) -> None:
         expected_keys = [1, 3, 4, 5, 6, -2, -3]
         expected_tempos = [60, 180, 60, 120, 180, 120, 180]
     expected_key_changes = [
-        KeySignature(time, key, 0)
+        KeySignature(time, key, False)  # noqa: FBT003
         for time, key in zip(expected_times, expected_keys, strict=True)
     ]
 
     preprocessed = tokenizer.preprocess_score(score)
     assert score == original
     assert list(preprocessed.key_signatures) == expected_key_changes
-    assert [(tempo.time, round(tempo.tempo)) for tempo in preprocessed.tempos] == list(
+    assert [(tempo.time, round(tempo.qpm)) for tempo in preprocessed.tempos] == list(
         zip(expected_times, expected_tempos, strict=True)
     )
     assert tokenizer.preprocess_score(preprocessed) == preprocessed
     decoded = tokenizer.decode(tokenizer.encode(preprocessed, no_preprocess_score=True))
     assert list(decoded.key_signatures) == expected_key_changes
-    assert [(tempo.time, round(tempo.tempo)) for tempo in decoded.tempos] == list(
+    assert [(tempo.time, round(tempo.qpm)) for tempo in decoded.tempos] == list(
         zip(expected_times, expected_tempos, strict=True)
     )
 
@@ -139,19 +141,27 @@ def test_track_events_across_time_signatures(tokenization: str) -> None:
             use_sustain_pedals=True,
         )
     )
-    score = Score(16)
+    score = Score(tpq=16) if NATIVE else Score(16)
     score.time_signatures = [
         TimeSignature(0, 3, 16),
         TimeSignature(12, 2, 2),
         TimeSignature(76, 3, 4),
     ]
     times = [0, 15, 16, 17, 47, 49, 77, 78, 83]
+    # Symusic 0.7 derives pedals from CC64 instead of storing a second event list.
+    controllers = [ControlChange(time, 96, 0) for time in times]
+    if NATIVE:
+        controllers.extend(
+            ControlChange(time, 64, value)
+            for time, value in ((15, 127), (16, 0), (49, 127), (79, 0))
+        )
+        controllers.sort(key=lambda cc: cc.time)
     score.tracks = [
         Track(
             notes=[Note(time, 8, 60 + index, 80) for index, time in enumerate(times)],
-            controls=[ControlChange(time, 96, 0) for time in times],
+            controls=controllers,
             pitch_bends=[PitchBend(time, 8191) for time in times],
-            pedals=[Pedal(15, 1), Pedal(49, 30)],
+            **({} if NATIVE else {"pedals": [Pedal(15, 1), Pedal(49, 30)]}),
         )
     ]
     preprocessed = tokenizer.preprocess_score(score)
@@ -159,16 +169,19 @@ def test_track_events_across_time_signatures(tokenization: str) -> None:
     expected_times = [0, 12, 12, 20, 44, 52, 76, 76, 84]
     assert [note.time for note in track.notes] == expected_times
     # Quantization must preserve repeated CC commands but deduplicate pitch bends.
-    assert [control.time for control in track.controls] == expected_times
+    commands = [cc for cc in track.controls if cc.number == 96]
+    assert [control.time for control in commands] == expected_times
     assert [bend.time for bend in track.pitch_bends] == [0, 12, 20, 44, 52, 76, 84]
-    assert list(track.pedals) == [Pedal(12, 8), Pedal(52, 28)]
+    pedals = list(track.pedals() if NATIVE else track.pedals)
+    assert pedals == [Pedal(12, 8), Pedal(52, 28)]
     decoded = tokenizer.decode(tokenizer.encode(preprocessed, no_preprocess_score=True))
     # Decoding pedals also emits CC64; the explicit CC96 stream must stay intact.
-    assert [cc for cc in decoded.tracks[0].controls if cc.number == 96] == list(
-        track.controls
-    )
+    assert [cc for cc in decoded.tracks[0].controls if cc.number == 96] == commands
     assert decoded.tracks[0].pitch_bends == track.pitch_bends
-    assert decoded.tracks[0].pedals == track.pedals
+    assert (
+        list(decoded.tracks[0].pedals() if NATIVE else decoded.tracks[0].pedals)
+        == pedals
+    )
 
 
 @pytest.mark.parametrize("tokenization", ["BEAT", "MIDILike"])
@@ -182,7 +195,7 @@ def test_note_endpoints_across_time_signatures(tokenization: str) -> None:
             time_signature_range={16: [3], 2: [2], 4: [3, 4]},
         )
     )
-    score = Score(16)
+    score = Score(tpq=16) if NATIVE else Score(16)
     score.time_signatures = [
         TimeSignature(0, 3, 16),
         TimeSignature(12, 2, 2),
@@ -217,7 +230,7 @@ def test_preprocess_same_program_tracks(tokenization: str) -> None:
     tokenizer = getattr(miditok, tokenization)(
         miditok.TokenizerConfig(use_programs=True)
     )
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.tracks = [
         Track(notes=[Note(0, 480, 60, 80)]),
         Track(notes=[Note(0, 480, 64, 80)]),
@@ -262,7 +275,7 @@ def test_control_changes_deduplication(tokenization: str, use_programs: bool) ->
     }
     adjust_tok_params_for_tests(tokenization, params)
     tokenizer = getattr(miditok, tokenization)(miditok.TokenizerConfig(**params))
-    score = Score(4800)
+    score = Score(tpq=4800) if NATIVE else Score(4800)
     controls = [
         # Equal quantized levels collapse; different values stay in order.
         (0, 7, 62),
@@ -342,7 +355,7 @@ def test_control_changes_preserve_commands(control_number: int) -> None:
             use_control_changes=True, control_change_numbers=[control_number]
         )
     )
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.tracks.append(
         Track(controls=[ControlChange(0, control_number, 0) for _ in range(2)])
     )

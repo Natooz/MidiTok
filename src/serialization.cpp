@@ -1,0 +1,145 @@
+#include <fstream>
+#include <miditok/miditok.h>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+
+namespace miditok {
+using Json = nlohmann::ordered_json;
+namespace {
+constexpr int version = 1;
+void write(const std::filesystem::path& path, const Json& data) {
+    if (path.has_parent_path())
+        std::filesystem::create_directories(path.parent_path());
+    std::ofstream out;
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out.open(path);
+    out << data.dump(2);
+}
+Json read(const std::filesystem::path& path, const char* type) {
+    std::ifstream in(path);
+    if (!in)
+        throw std::invalid_argument("Cannot open " + path.string());
+    auto data = Json::parse(in);
+    if (data.at("version") != version || data.at("type") != type)
+        throw std::invalid_argument("Unsupported MidiTok artifact");
+    return data;
+}
+} // namespace
+
+// Keep ordered maps as JSON objects to preserve vocabulary order through Python.
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+    TokenizerConfig, pitch_range, drums_pitch_range, num_velocities, special_tokens, use_velocities,
+    use_pitchdrum_tokens, use_time_signatures, use_programs, one_token_stream_for_programs,
+    program_changes, remove_duplicated_notes, use_pitch_intervals, max_pitch_interval,
+    pitch_intervals_max_time_dist, default_note_duration, programs, use_note_duration_programs,
+    use_chords, chord_tokens_with_root_note, use_rests, use_tempos, log_tempos, num_tempos,
+    tempo_range, delete_equal_successive_tempo_changes, delete_equal_successive_time_sig_changes,
+    use_key_signatures, use_sustain_pedals, sustain_pedal_duration, use_pitch_bends,
+    use_control_changes, pitch_bend_range, control_change_n_bins, control_change_numbers,
+    ac_polyphony_track, ac_polyphony_bar, ac_pitch_class_bar, ac_note_density_track,
+    ac_note_density_bar, ac_note_duration_bar, ac_note_duration_track, ac_repetition_track,
+    ac_polyphony_min, ac_polyphony_max, ac_note_density_bar_max, ac_note_density_track_min,
+    ac_note_density_track_max, ac_repetition_track_num_consec_bars, ac_repetition_track_num_bins,
+    encode_ids_split)
+
+std::string TokenizerConfig::to_json() const {
+    Json data = *this;
+    data["chord_unknown"] = chord_unknown ? Json(*chord_unknown) : Json(nullptr);
+    auto ranges = [](const Resolution& values) {
+        Json obj = Json::object();
+        for (auto& [range, res] : values)
+            obj[std::to_string(range.first) + "_" + std::to_string(range.second)] = res;
+        return obj;
+    };
+    data["beat_res"] = ranges(beat_res);
+    data["beat_res_rest"] = ranges(beat_res_rest);
+    data["time_signature_range"] = Json::object();
+    for (auto& [den, nums] : time_signature_range)
+        data["time_signature_range"][std::to_string(den)] = nums;
+    data["chord_maps"] = Json::object();
+    for (auto& [name, notes] : chord_maps)
+        data["chord_maps"][name] = notes;
+    return data.dump();
+}
+TokenizerConfig TokenizerConfig::from_json(const std::string& data) {
+    const auto json = Json::parse(data);
+    auto config = json.get<TokenizerConfig>();
+    if (json.at("chord_unknown").is_array())
+        config.chord_unknown = json.at("chord_unknown").get<Range>();
+    auto ranges = [](const Json& values) {
+        Resolution result;
+        for (auto& [range, res] : values.items()) {
+            auto split = range.find('_');
+            if (split == std::string::npos)
+                throw std::invalid_argument("Invalid beat range");
+            result[{std::stoi(range.substr(0, split)), std::stoi(range.substr(split + 1))}] =
+                res.get<int>();
+        }
+        return result;
+    };
+    config.beat_res = ranges(json.at("beat_res"));
+    config.beat_res_rest = ranges(json.at("beat_res_rest"));
+    config.time_signature_range.clear();
+    for (auto& [den, nums] : json.at("time_signature_range").items())
+        config.time_signature_range.emplace_back(std::stoi(den), nums.get<std::vector<int>>());
+    config.chord_maps.clear();
+    for (auto& [name, notes] : json.at("chord_maps").items())
+        config.chord_maps.emplace_back(name, notes.get<std::vector<int>>());
+    return config;
+}
+void REMI::save(const std::filesystem::path& path) const {
+    Json options = {{"max_bar_embedding", bar_options.max_bar_embedding
+                                              ? Json(*bar_options.max_bar_embedding)
+                                              : Json(nullptr)},
+                    {"use_bar_end_tokens", bar_options.use_bar_end_tokens},
+                    {"add_trailing_bars", bar_options.add_trailing_bars}};
+    write(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path,
+          {{"version", version},
+           {"type", "REMI"},
+           {"config", Json::parse(settings.to_json())},
+           {"options", options},
+           {"vocabulary", labels},
+           {"model", model_json.empty() ? Json(nullptr) : Json::parse(model_json)}});
+}
+REMI REMI::load(const std::filesystem::path& path) {
+    auto data = read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "REMI");
+    const auto& options = data.at("options");
+    REMI result(TokenizerConfig::from_json(data.at("config").dump()),
+                {options.at("max_bar_embedding").is_null()
+                     ? std::nullopt
+                     : std::make_optional(options.at("max_bar_embedding").get<int>()),
+                 options.at("use_bar_end_tokens").get<bool>(),
+                 options.at("add_trailing_bars").get<bool>()});
+    auto labels = data.at("vocabulary").get<std::vector<std::string>>();
+    if (labels.size() < result.labels.size() ||
+        !std::equal(result.labels.begin(), result.labels.end(), labels.begin()))
+        throw std::invalid_argument("Saved vocabulary differs from config");
+    for (std::size_t i = result.labels.size(); i < labels.size(); ++i)
+        if (result.add_to_vocab(labels[i]) != i)
+            throw std::invalid_argument("Duplicate vocabulary entry");
+    if (!data.at("model").is_null())
+        result.load_model(data.at("model").dump());
+    return result;
+}
+void MusicTokenizer::save_tokens(const std::vector<TokSequence>& streams,
+                                 const std::filesystem::path& path, const std::string& metadata) {
+    Json data = Json::parse(metadata);
+    Json rows = Json::array();
+    for (const auto& seq : streams)
+        rows.push_back({{"ids", seq.ids}, {"are_ids_encoded", seq.are_ids_encoded}});
+    data["type"] = "tokens";
+    data["version"] = version;
+    data["streams"] = std::move(rows);
+    write(path, data);
+}
+std::vector<TokSequence> MusicTokenizer::load_tokens(const std::filesystem::path& path) {
+    auto data = read(path, "tokens");
+    std::vector<TokSequence> streams;
+    for (const auto& row : data.at("streams")) {
+        auto& stream = streams.emplace_back();
+        stream.ids = row.at("ids").get<std::vector<TokenId>>();
+        stream.are_ids_encoded = row.at("are_ids_encoded").get<bool>();
+    }
+    return streams;
+}
+} // namespace miditok

@@ -2,9 +2,9 @@ name: Lint
 
 on:
   push:
-    branches: [ main ]
+    branches: [main, cpp]
   pull_request:
-    branches: [ main ]
+    branches: [main, cpp]
 
 jobs:
   lint:
@@ -14,11 +14,9 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - run: uv sync --extra tests
-      - run: uv run ruff check
+      - run: uvx ruff check
         env:
           RUFF_OUTPUT_FORMAT: github
-      - run: uv run ruff format --check
+      - run: uvx ruff format --check
         env:
           RUFF_OUTPUT_FORMAT: github
-      #- run: uv run ty check --output-format github
