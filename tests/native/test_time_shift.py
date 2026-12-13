@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 from symusic import Note, Score, Track
 
@@ -78,7 +79,11 @@ def test_empty_structured() -> None:
     streams = tokenizer.encode(score)
     assert isinstance(streams, list)
     assert [s.ids for s in streams] == [[]]
-    assert [ids.tolist() for ids in tokenizer.encode_ids(score)] == [[]]
+    arrays = tokenizer.encode_ids(score)
+    assert isinstance(arrays, list)
+    assert len(arrays) == 1
+    assert isinstance(arrays[0], np.ndarray)
+    assert arrays[0].shape == (0,)
 
 
 def test_overlapping_notes() -> None:

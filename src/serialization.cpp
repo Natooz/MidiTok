@@ -99,12 +99,26 @@ void MusicTokenizer::save(const std::filesystem::path& path) const {
     }
     if (auto midi = dynamic_cast<const MIDILike*>(this); midi && midi->options().max_duration)
         options["max_duration"] = *midi->options().max_duration;
+    Json ordered;
+    if (fields.empty())
+        ordered = labels;
+    else {
+        const int limit = dynamic_cast<const CompoundTokenizer&>(*this).max_bar_embedding();
+        if (limit)
+            options["max_bar_embedding"] = limit;
+        for (const auto& field : fields) {
+            Json column = Json::array();
+            for (auto id : field.global_ids)
+                column.push_back(labels[id]);
+            ordered.push_back(std::move(column));
+        }
+    }
     write(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path,
           {{"version", version},
            {"type", name()},
            {"config", Json::parse(settings.to_json())},
            {"options", options},
-           {"vocabulary", labels},
+           {"vocabulary", std::move(ordered)},
            {"model", model_json.empty() ? Json(nullptr) : Json::parse(model_json)}});
 }
 REMI REMI::load(const std::filesystem::path& path) {
@@ -146,6 +160,41 @@ Structured Structured::load(const std::filesystem::path& path) {
     return result;
 }
 
+/// Rebuild each column in order, preserving user additions after the built-in IDs.
+template <class T>
+T CompoundTokenizer::load_compound(const std::filesystem::path& path, const char* type) {
+    auto data = read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, type);
+    auto config = TokenizerConfig::from_json(data.at("config").dump());
+    T result = [&] {
+        if constexpr (std::is_same_v<T, CPWord>)
+            return T(std::move(config));
+        else
+            return T(std::move(config), {data.at("options").at("max_bar_embedding").get<int>()});
+    }();
+    const auto& vocab = data.at("vocabulary");
+    if (vocab.size() != result.num_vocabs())
+        throw std::invalid_argument("Unexpected field count");
+    for (std::size_t col = 0; col < vocab.size(); ++col) {
+        const auto& column = vocab.at(col);
+        const auto base = result.vocab(col).size();
+        if (column.size() < base)
+            throw std::invalid_argument("Incomplete field vocabulary");
+        for (TokenId id = 0; id < column.size(); ++id)
+            if (result.add_to_vocab(column.at(id).get<std::string>(), col) != id)
+                throw std::invalid_argument("Saved vocabulary differs from config");
+    }
+    return result;
+}
+Octuple Octuple::load(const std::filesystem::path& path) {
+    return load_compound<Octuple>(path, "Octuple");
+}
+CPWord CPWord::load(const std::filesystem::path& path) {
+    return load_compound<CPWord>(path, "CPWord");
+}
+MuMIDI MuMIDI::load(const std::filesystem::path& path) {
+    return load_compound<MuMIDI>(path, "MuMIDI");
+}
+
 void MusicTokenizer::restore(const std::vector<std::string>& saved_labels,
                              const std::string& model) {
     if (saved_labels.size() < labels.size() ||
@@ -163,7 +212,10 @@ void MusicTokenizer::save_tokens(const std::vector<TokSequence>& streams,
     Json data = Json::parse(metadata);
     Json rows = Json::array();
     for (const auto& seq : streams)
-        rows.push_back({{"ids", seq.ids}, {"are_ids_encoded", seq.are_ids_encoded}});
+        rows.push_back({{"ids", seq.ids},
+                        {"are_ids_encoded", seq.are_ids_encoded},
+                        {"width", seq.width},
+                        {"row_offsets", seq.row_offsets}});
     data["type"] = "tokens";
     data["version"] = version;
     data["streams"] = std::move(rows);
@@ -175,6 +227,8 @@ std::vector<TokSequence> MusicTokenizer::load_tokens(const std::filesystem::path
     for (const auto& row : data.at("streams")) {
         auto& stream = streams.emplace_back();
         stream.ids = row.at("ids").get<std::vector<TokenId>>();
+        stream.width = row.at("width").get<std::size_t>();
+        stream.row_offsets = row.at("row_offsets").get<std::vector<std::size_t>>();
         stream.are_ids_encoded = row.at("are_ids_encoded").get<bool>();
     }
     return streams;

@@ -26,7 +26,8 @@ from miditok import MusicTokenizer, TokenizerConfig
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-TOKENIZERS = {"REMI", "TSD", "MIDILike", "Structured"}
+COMPOUND = {"CPWord", "Octuple", "MuMIDI"}
+TOKENIZERS = COMPOUND | {"REMI", "TSD", "MIDILike", "Structured"}
 NATIVE = hasattr(Score, "read_midi")
 
 
@@ -82,10 +83,14 @@ def fingerprints(tokenizer: MusicTokenizer, score: Score) -> dict[str, str]:
         for seq, ids in zip(
             streams, [arrays] if tokenizer.one_token_stream else arrays, strict=True
         ):
-            assert ids.tolist() == seq.ids
+            assert (ids if isinstance(ids, list) else ids.tolist()) == seq.ids
             assert tokenizer.tokens_errors(seq) == 0
     result = {
-        f"ids{i}": hashlib.sha256(np.asarray(seq.ids, dtype="<u4")).hexdigest()
+        f"ids{i}": hashlib.sha256(
+            json.dumps(seq.ids).encode()
+            if tokenizer.is_multi_voc
+            else np.asarray(seq.ids, dtype="<u4")
+        ).hexdigest()
         for i, seq in enumerate(streams)
     }
     decoded = score_data(tokenizer.decode(sequences))
@@ -126,7 +131,9 @@ def reference_cases(directory: Path) -> None:
             case = {
                 "tokenizer": kind,
                 "config": tokenizer.config.to_dict(serialize=True),
-                "vocab": list(tokenizer.vocab),
+                "vocab": [list(v) for v in tokenizer.vocab]
+                if tokenizer.is_multi_voc
+                else list(tokenizer.vocab),
                 "results": {
                     file: fingerprints(tokenizer, score)
                     for file, score in scores.items()
@@ -146,7 +153,12 @@ def check_cases(directory: Path, cases: Iterable[Path]) -> None:
         tokenizer = getattr(miditok, kind)(
             TokenizerConfig._from_serialized(case["config"])
         )
-        assert list(tokenizer.vocab) == case["vocab"], path.name
+        vocab = (
+            [list(v) for v in tokenizer.vocab]
+            if tokenizer.is_multi_voc
+            else list(tokenizer.vocab)
+        )
+        assert vocab == case["vocab"], path.name
         for filename, expected in case["results"].items():
             if filename not in scores:
                 source = (directory / filename).with_suffix(".json")

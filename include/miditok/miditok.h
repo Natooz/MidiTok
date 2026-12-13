@@ -89,6 +89,12 @@ struct TokSequence {
     bool are_ids_encoded = false;
     std::size_t width = 1;
     std::vector<std::size_t> row_offsets;
+    /// True if the numbered bar vocabulary could not represent the whole score.
+    bool truncated = false;
+    /// Number of time steps. Width zero denotes variable-width rows with a final end offset.
+    std::size_t size() const;
+    /// Borrow the contiguous IDs at one time step. Throws for invalid row boundaries.
+    std::span<const TokenId> row(std::size_t step) const;
 };
 
 /// Numeric event used by the native pipeline. A pitch carries its release tick.
@@ -118,8 +124,8 @@ class MusicTokenizer {
                                     const ControlIndexes& controls = {}) const;
     std::vector<TokSequence> encode(const std::filesystem::path& path,
                                     bool apply_model = true) const;
-    /// Encode a score or MIDI file as contiguous unsigned 32-bit IDs without constructing labels or
-    /// events.
+    /// Encode a score or MIDI file as unsigned 32-bit IDs without constructing labels or events.
+    /// Read compound steps with row(). Python returns arrays for fixed widths and lists for MuMIDI.
     std::vector<TokSequence> encode_ids(const Score& score, bool apply_model = true,
                                         bool no_preprocess_score = false,
                                         const ControlIndexes& controls = {}) const;
@@ -133,18 +139,32 @@ class MusicTokenizer {
     bool one_token_stream() const {
         return settings.use_programs && settings.one_token_stream_for_programs;
     }
-    /// Read-only mapping from labels to base IDs.
-    const auto& vocab() const { return vocabulary; }
+    /// Read-only mapping from labels to base IDs in one field. Flat tokenizers use field zero.
+    const auto& vocab(std::size_t field = 0) const {
+        return fields.empty() && field == 0 ? vocabulary : fields.at(field).vocabulary;
+    }
+    /// Total number of tokens across all vocabularies, including repeated special tokens.
+    std::size_t vocab_size() const;
+    /// A flat stream has one vocabulary. Compound streams have one per field.
+    std::size_t num_vocabs() const { return fields.empty() ? 1 : fields.size(); }
+    /// Return zero for variable-width rows, otherwise the number of IDs per step.
+    std::size_t row_width() const { return variable_width ? 0 : num_vocabs(); }
+    /// Field indices used by the compound format.
+    const auto& vocab_types_idx() const { return field_indices; }
     /// Return the ID of an existing label.
-    TokenId token_to_id(const std::string& token) const { return vocabulary.at(token); }
+    TokenId token_to_id(const std::string& token, std::size_t field = 0) const {
+        return vocab(field).at(token);
+    }
     /// Return the token label for a base ID.
-    const std::string& id_to_token(TokenId id) const { return labels.at(id); }
+    const std::string& id_to_token(TokenId id, std::size_t field = 0) const {
+        return labels.at(global_id(field, id));
+    }
     /// Append a token without changing existing IDs. Return its ID.
-    TokenId add_to_vocab(const std::string& token);
+    TokenId add_to_vocab(const std::string& token, std::size_t field = 0);
     /// Return all base IDs belonging to a token type in insertion order.
-    std::vector<TokenId> token_ids_of_type(const std::string& type) const;
-    /// Report the fraction of invalid transitions, duplicate pitches and reversed positions.
-    double tokens_errors(const TokSequence& stream) const;
+    std::vector<TokenId> token_ids_of_type(const std::string& type, std::size_t field = 0) const;
+    /// Report invalid transitions, timing and note errors per time step.
+    virtual double tokens_errors(const TokSequence& stream) const;
     const Graph& tokens_types_graph() const { return graph; }
     int time_division() const { return division; }
     const auto& velocity_bins() const { return velocities; }
@@ -162,6 +182,8 @@ class MusicTokenizer {
     /// Convert between native events and the editable representation used by extensions.
     Event to_event(TokenEvent event) const;
     TokenEvent from_event(const Event& event) const;
+    /// Look up a shared event before assigning a field-local ID.
+    TokenId event_id(const std::string& label) const { return vocabulary.at(label); }
     /// Fill missing labels or IDs without overwriting existing sequence data.
     void complete_sequence(TokSequence& stream) const;
     /// Train BPE, WordPiece or Unigram from streams of base tokens.
@@ -205,6 +227,7 @@ class MusicTokenizer {
     virtual void create_base_vocabulary();
     enum class Kind {
         Other,
+        Family,
         Bar,
         BarEnd,
         Position,
@@ -266,10 +289,26 @@ class MusicTokenizer {
     std::vector<Token> tokens;
     std::vector<std::string> labels;
     Graph graph;
+    // Compound fields refer to the same numeric events as the flat pipeline.
+    struct Field {
+        std::unordered_map<std::string, TokenId> vocabulary;
+        std::vector<TokenId> global_ids;
+        std::vector<TokenId> local_ids;
+    };
+    std::unordered_map<std::string, std::vector<TokenId>> type_ids;
+    std::vector<Field> fields;
+    std::map<std::string, int> field_indices;
+    bool variable_width = false;
+    TokenId global_id(std::size_t field, TokenId id) const {
+        return fields.empty() && field == 0 ? id : fields.at(field).global_ids.at(id);
+    }
+    /// Resolve a row of field-local IDs back to native event types and values.
+    Token field_token(std::span<const TokenId> row, std::size_t field) const;
+    /// Finalize a stream of compound events using the selected vocabulary per column.
+    void pack_rows(TokSequence& stream, const Events& events, bool ids_only) const;
 
   private:
     std::unordered_map<std::string, TokenId> vocabulary;
-    std::unordered_map<std::string, std::vector<TokenId>> type_ids;
     void open_model(const std::string& source, std::size_t size, const std::vector<TokenId>& ids,
                     TrainingOptions options = {});
     void compress(TokSequence& stream, const Events& timed, const std::vector<int>& ticks) const;
@@ -350,5 +389,65 @@ class Structured : public MusicTokenizer {
     void create_base_vocabulary() override;
     Events add_time_events(const Events& events, int tpq) const override;
     Graph create_token_types_graph() const override;
+};
+/// Shared field vocabularies, encoding and decoding for pooled tokenizers.
+class CompoundTokenizer : public MusicTokenizer {
+  public:
+    /// Maximum number of bars for numbered bar embeddings.
+    struct Options {
+        int max_bar_embedding = 60;
+    };
+    int max_bar_embedding() const { return max_bars; }
+    double tokens_errors(const TokSequence& stream) const override;
+
+  protected:
+    enum class Format { CPWord, Octuple, MuMIDI };
+    CompoundTokenizer(TokenizerConfig config, Format format, int max_bars);
+    void create_base_vocabulary() override;
+    Graph create_token_types_graph() const override;
+    Events add_time_events(const Events& events, int tpq) const override;
+    Score tokens_to_score(const std::vector<TokSequence>& streams,
+                          const Programs& programs) const override;
+    template <class T> static T load_compound(const std::filesystem::path& path, const char* type);
+    Format format;
+    int max_bars;
+    TokenId bar{}, position{}, bar_encoding{}, position_encoding{}, ignore{}, family{};
+};
+
+/// Group metric and note events into fixed-width rows with unused fields marked Ignore.
+class CPWord : public CompoundTokenizer {
+  public:
+    explicit CPWord(TokenizerConfig config = {})
+        : CompoundTokenizer(std::move(config), Format::CPWord, 0) {}
+    /// Restore the tokenizer and each ordered field vocabulary.
+    static CPWord load(const std::filesystem::path& path);
+
+  protected:
+    const char* name() const override { return "CPWord"; }
+};
+
+/// Represent every note as a fixed-width row including its position and bar.
+class Octuple : public CompoundTokenizer {
+  public:
+    explicit Octuple(TokenizerConfig config = {}, Options options = {})
+        : CompoundTokenizer(std::move(config), Format::Octuple, options.max_bar_embedding) {}
+    /// Restore the tokenizer and each ordered field vocabulary.
+    static Octuple load(const std::filesystem::path& path);
+
+  protected:
+    const char* name() const override { return "Octuple"; }
+};
+
+/// Combine tracks using variable-width bar, position, program, chord and note rows.
+class MuMIDI : public CompoundTokenizer {
+  public:
+    explicit MuMIDI(TokenizerConfig config = {}, Options options = {})
+        : CompoundTokenizer(std::move(config), Format::MuMIDI, options.max_bar_embedding) {}
+    /// Restore the tokenizer and each ordered field vocabulary.
+    static MuMIDI load(const std::filesystem::path& path);
+
+  protected:
+    const char* name() const override { return "MuMIDI"; }
+    void sort_events(Events& events) const override;
 };
 } // namespace miditok

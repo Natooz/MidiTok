@@ -113,7 +113,7 @@ Events MusicTokenizer::create_track_events(const Score& score, std::size_t index
         const bool percussion = track.is_drum && c.use_pitchdrum_tokens;
         TokenId id = percussion ? drum + (note.pitch - c.drums_pitch_range.first)
                                 : pitch + (note.pitch - c.pitch_range.first);
-        if (c.use_pitch_intervals && !track.is_drum) {
+        if (c.use_pitch_intervals && !variable_width && !track.is_drum) {
             const bool same = last_time == note.time;
             const int delta = note.pitch - (same ? last_pitch : onset_pitch);
             if (last_time >= 0 && std::abs(delta) <= c.max_pitch_interval &&
@@ -159,7 +159,9 @@ Event MusicTokenizer::to_event(TokenEvent e) const {
         event.desc = e.end;
         break;
     case Kind::Position:
-        event.value = token.value;
+        // MuMIDI leaves the position embedding unset on bar rows.
+        if (token.value >= 0)
+            event.value = token.value;
         event.desc = e.time;
         break;
     case Kind::Velocity:
@@ -194,12 +196,39 @@ TokenEvent MusicTokenizer::from_event(const Event& event) const {
         while (label.back() == '0' && label[label.size() - 2] != '.')
             label.pop_back();
     }
-    return {token_to_id(label), event.time, event.program,
+    return {event_id(label), event.time, event.program,
             std::holds_alternative<int>(event.desc) ? std::get<int>(event.desc) : 0};
 }
 void MusicTokenizer::complete_sequence(TokSequence& stream) const {
     if (stream.are_ids_encoded)
         decode_token_ids(stream);
+    if (!fields.empty()) {
+        stream.width = row_width();
+        if (stream.ids.empty()) {
+            if (stream.tokens.empty())
+                for (const auto& event : stream.events)
+                    stream.tokens.push_back(labels.at(from_event(event).id));
+            if (!stream.width && stream.row_offsets.empty())
+                stream.row_offsets.push_back(0);
+            std::size_t field = 0, row = 1;
+            for (const auto& label : stream.tokens) {
+                if (field == stream.width && stream.width)
+                    field = 0;
+                if (!stream.width && stream.ids.size() == stream.row_offsets.at(row)) {
+                    field = 0;
+                    ++row;
+                }
+                stream.ids.push_back(token_to_id(label, field++));
+            }
+        }
+        if (stream.tokens.empty())
+            for (std::size_t i = 0; i < stream.size(); ++i) {
+                std::size_t field = 0;
+                for (auto id : stream.row(i))
+                    stream.tokens.push_back(id_to_token(id, field++));
+            }
+        return;
+    }
     if (stream.ids.empty()) {
         if (!stream.tokens.empty())
             for (const auto& label : stream.tokens)
@@ -246,8 +275,15 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
     const auto count = one_token_stream() || keep_empty ? 1 : score.tracks.size();
     std::vector<Events> tracks(count, globals);
     std::vector<int> bars, beats;
-    if (!ids_only || !indexes.empty() || (apply_model && is_trained()))
+    const auto* compound = dynamic_cast<const CompoundTokenizer*>(this);
+    const std::size_t limit = compound ? compound->max_bar_embedding() : 0;
+    if (!ids_only || !indexes.empty() || (apply_model && is_trained()) || limit)
         std::tie(bars, beats) = split_ticks(score);
+    const bool truncated = limit && bars.size() > limit;
+    if (truncated) {
+        beats.erase(std::lower_bound(beats.begin(), beats.end(), bars[limit]), beats.end());
+        bars.resize(limit);
+    }
     for (std::size_t i = 0; i < score.tracks.size(); ++i) {
         auto& events = tracks[one_token_stream() ? 0 : i];
         if (auto it = indexes.find(i); it != indexes.end()) {
@@ -285,6 +321,15 @@ std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, boo
             timed.insert(timed.begin(), TokenEvent{program_ids[p + 1], 0, p});
         }
         auto& seq = streams.emplace_back();
+        if (!fields.empty()) {
+            seq.truncated = truncated;
+            pack_rows(seq, timed, ids_only);
+            if (!ids_only) {
+                seq.ticks_bars = bars;
+                seq.ticks_beats = beats;
+            }
+            continue;
+        }
         seq.ids.reserve(timed.size());
         for (auto e : timed)
             seq.ids.push_back(e.id);

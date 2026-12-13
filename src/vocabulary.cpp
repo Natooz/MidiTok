@@ -32,8 +32,41 @@ TokenId MusicTokenizer::add(std::string label, Kind kind, int value, int extra) 
         load_model(model_json);
     return entry->second;
 }
-TokenId MusicTokenizer::add_to_vocab(const std::string& token) { return add(token, Kind::Other); }
-std::vector<TokenId> MusicTokenizer::token_ids_of_type(const std::string& type) const {
+std::size_t MusicTokenizer::vocab_size() const {
+    if (fields.empty())
+        return is_trained() ? vocab_model().size() : vocabulary.size();
+    std::size_t size = 0;
+    for (const auto& field : fields)
+        size += field.global_ids.size();
+    return size;
+}
+
+TokenId MusicTokenizer::add_to_vocab(const std::string& token, std::size_t index) {
+    if (fields.empty() && index == 0)
+        return add(token, Kind::Other);
+    auto& field = fields.at(index);
+    auto [it, inserted] = field.vocabulary.emplace(token, field.global_ids.size());
+    if (inserted) {
+        auto id = add(token, Kind::Other);
+        field.global_ids.push_back(id);
+        if (field.local_ids.size() <= id)
+            field.local_ids.resize(id + 1, UINT32_MAX);
+        field.local_ids[id] = it->second;
+    }
+    return it->second;
+}
+
+std::vector<TokenId> MusicTokenizer::token_ids_of_type(const std::string& type,
+                                                       std::size_t index) const {
+    if (!fields.empty() || index) {
+        const auto& field = fields.at(index);
+        std::vector<TokenId> ids;
+        const auto prefix = type + "_";
+        for (TokenId i = 0; i < field.global_ids.size(); ++i)
+            if (labels[field.global_ids[i]].starts_with(prefix))
+                ids.push_back(i);
+        return ids;
+    }
     auto found = type_ids.find(type);
     return found == type_ids.end() ? std::vector<TokenId>{} : found->second;
 }

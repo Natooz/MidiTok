@@ -103,7 +103,9 @@ def test_saving_loading_tokenizer(tokenization: str, tmp_path: Path) -> None:
     )
     assert tokenizer == tokenizer2
     if tokenization == "Octuple":
-        tokenizer.vocab[0]["PAD_None"] = 8
+        tokenizer.add_to_vocab("Phrase_Start", vocab_idx=0)
+        token_id = tokenizer[0, "Phrase_Start"]
+        assert tokenizer[0, token_id] == "Phrase_Start"
         assert tokenizer != tokenizer2
 
 

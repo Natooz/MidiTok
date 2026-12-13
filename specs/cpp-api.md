@@ -109,6 +109,31 @@ auto decoded = tokenizer.decode(streams);
   identifies the ID space on each sequence. After compression, the number of
   learned IDs can differ from the number of base tokens and events.
 
+### Compound streams in C++
+
+`stream.size()` counts time steps. `stream.row(i)` borrows the IDs for a
+single step as a `std::span<const TokenId>`. It stays valid while the stream
+owns the same ID buffer. For MuMIDI, `width == 0` and `row_offsets` contains
+the start of each row followed by the total ID count. Python reconstructs
+nested lists from these offsets, including when reading saved token files.
+
+```cpp
+miditok::MuMIDI tokenizer({}, {.max_bar_embedding = 128});
+auto streams = tokenizer.encode_ids(score);
+const auto& stream = streams.front();
+for (std::size_t step = 0; step < stream.size(); ++step) {
+    auto row = stream.row(step);
+    for (std::size_t field = 0; field < row.size(); ++field) {
+        const auto& label = tokenizer.id_to_token(row[field], field);
+        // Use the label or pass row[field] to the corresponding embedding table.
+    }
+}
+```
+
+Octuple and MuMIDI default to 60 bars. Both clip later note onsets and set
+`stream.truncated`. The Python binding warns when clipping occurs.
+CPWord emits separate bar and position rows and has no numbered bar limit.
+
 ### Python outputs
 
 Keep the mutable lists on full `TokSequence` objects, including slicing,
@@ -162,6 +187,10 @@ Each compound field selects its own vocabulary.
 | ID to label | `tokenizer.id_to_token(id)` | `tokenizer[id]` |
 | Octuple pitch field | `octuple.token_to_id("Pitch_60", 0)` | `octuple[0, "Pitch_60"]` |
 
+Use `tokenizer.vocab(field).size()` for an embedding table size in C++.
+In Python, `tokenizer.len` gives the list of sizes and `len(tokenizer)`
+gives their sum. Each vocabulary starts with the same special tokens.
+
 Expose read-only mappings in both languages. Add tokens through
 `add_to_vocab`, which updates forward and reverse lookups, type indexes,
 and applicable character and model mappings together. Preserve existing IDs.
@@ -190,7 +219,7 @@ stage through the existing `no_preprocess_score` option.
 | MIDILike, PerTok | MIDILike orders note-on/off events. PerTok preserves microtiming on its own grid. |
 | Structured | Control note order and the fixed pattern of fields. |
 | CPWord, Octuple | Group fields at each step and resolve IDs per vocabulary. |
-| MuMIDI, BEAT | Build streams directly from preprocessed tracks. BEAT groups by beat and MuMIDI interleaves tracks. |
+| MuMIDI, BEAT | MuMIDI sorts by time and program before emitting positional embeddings. BEAT groups by beat. |
 | MMM | Delegate to a configured REMI, TSD or MIDILike instance and delimit each track. |
 
 Use ordinary C++ loops inside each stage. Keep the public `Event` fields
