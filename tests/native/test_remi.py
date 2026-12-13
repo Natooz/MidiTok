@@ -32,6 +32,7 @@ def test_two_bars() -> None:
     arrays = tokenizer.encode_ids(score, apply_model=False)
     assert isinstance(arrays, list)
     (ids,) = arrays
+    assert isinstance(ids, np.ndarray)
     assert ids.tolist() == sequence.ids
     assert [event.time for event in sequence.events if isinstance(event, Event)] == [
         0,
@@ -87,6 +88,7 @@ def test_tracks(combined: bool) -> None:
         assert isinstance(sequences, list)
     assert len(arrays) == (1 if combined else 2)
     for ids, sequence in zip(arrays, sequences, strict=True):
+        assert isinstance(ids, np.ndarray)
         assert ids.dtype == np.uint32
         assert ids.ndim == 1
         assert ids.flags.c_contiguous
@@ -99,6 +101,7 @@ def test_midi_path() -> None:
     arrays = tokenizer.encode_ids(path)
     assert isinstance(arrays, list)
     (ids,) = arrays
+    assert isinstance(ids, np.ndarray)
     # All 6,036 little-endian IDs from MidiTok 3 with Symusic 0.6.
     assert hashlib.sha256(ids.astype("<u4")).hexdigest() == (
         "b422574588d4b56268dc0f5c4f3e9e18ba1992253ae5d417c5815332fcd1ab00"

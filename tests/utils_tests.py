@@ -58,7 +58,15 @@ MIDI_PATHS_ONE_TRACK_HARD = [
 # TOKENIZATIONS
 # Limit only the native run to the ported tokenizers.
 if hasattr(Score, "read_midi"):
-    ALL_TOKENIZATIONS = ["REMI", "TSD", "MIDILike", "Structured"]
+    ALL_TOKENIZATIONS = [
+        "REMI",
+        "TSD",
+        "MIDILike",
+        "Structured",
+        "CPWord",
+        "Octuple",
+        "MuMIDI",
+    ]
     TOKENIZATIONS_TRAIN = ["REMI", "TSD"]
 else:
     ALL_TOKENIZATIONS = miditok.tokenizations.__all__

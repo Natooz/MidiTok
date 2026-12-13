@@ -8,11 +8,15 @@ shared interfaces and the first REMI acceptance case.
 
 ## Build and test the alpha
 
-The root project builds MidiTok 4.0.0a1 with REMI, TSD, MIDILike and Structured.
+The root project builds MidiTok 4.0.0a1 with seven native tokenizers.
 REMI, TSD and MIDILike support chords, rests, intervals, tempos, time and key
 signatures, program changes, controllers, sustain pedals, bends and attribute
 controls. Structured keeps a fixed pattern of fields for each note.
-Use the separate 3.x project under `src/` for the other six tokenizers and
+CPWord and Octuple use fixed-width rows. MuMIDI uses shorter rows for metric,
+program and chord events. These formats have one vocabulary per field and
+do not support subword training.
+
+Use the separate 3.x project under `src/` for PerTok, BEAT, MMM and
 the reference tests. The new JSON artifacts require MidiTok 4.
 
 ### Standalone C++
@@ -55,7 +59,7 @@ uv pip install build pytest tqdm ty ../symusic
 python -m build -Ccmake.define.FETCHCONTENT_SOURCE_DIR_SYMUSIC="$PWD/../symusic"
 uv pip install dist/miditok-4.0.0a1-*.whl
 python -m pytest
-python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py tests/test_toksequence.py -k 'REMI or TSD or MIDILike or preserve_commands or time_quantization_sections or test_toksequence'
+python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py tests/test_toksequence.py -k 'MuMIDI or REMI or TSD or MIDILike or preserve_commands or time_quantization_sections or test_toksequence'
 python -m pytest tests/test_train.py tests/test_saving_loading_config.py -k 'not pertok'
 ty check --python "$VIRTUAL_ENV"
 ```
@@ -79,10 +83,11 @@ python -m tests.tokenizer_parity build/parity
 
 The [comparison](tests/tokenizer_parity.py) reuses the parameter sets in
 `test_tokenize.py`. It snapshots 3.x score events, vocabulary order, per-stream
-IDs and decoded musical data. The wheel checks 4,800 score/configuration pairs
-on identical in-memory scores, with 1,585 each for REMI, TSD and MIDILike
-and 45 for Structured. It checks each fast encoding against its full sequence
-and requires zero token errors. File parsing, training and Python
+IDs and decoded musical data. The wheel checks 5,043 score/configuration pairs
+on identical in-memory scores, with 1,585 each for REMI, TSD and MIDILike,
+45 for Structured, 117 for CPWord, 69 for Octuple and 57 for MuMIDI.
+It checks each fast encoding against its full sequence and requires zero
+token errors. File parsing, training and Python
 extensions have separate tests. For trained inputs, keep the full sequence
 when decoding ambiguous raw IDs that could also be base IDs.
 
@@ -134,9 +139,10 @@ on the same in-memory score to isolate changes in file parsing.
 - [x] Match the original base REMI MIDI matrix, including multitrack and
   program changes. Run the existing controller and meter-change tests.
 - [ ] Check malformed streams and custom transition graphs against 3.x.
-  Extend the pipeline to compound layouts as those tokenizers land.
 - [x] Port TSD, MIDILike and Structured.
-- [ ] Port CPWord, Octuple and MuMIDI with pooled vocabularies.
+- [x] Port CPWord, Octuple and MuMIDI with pooled vocabularies. Check
+  [row shapes and per-field additions](tests/native/test_compound.py),
+  including empty scores, clipping and saved token files.
 - [ ] Port PerTok and BEAT.
 - [ ] Port MMM with each supported base tokenizer.
 - [x] Port bar and track attribute controls and test Python subclass overrides
@@ -145,7 +151,8 @@ on the same in-memory score to isolate changes in file parsing.
   filtering and dataset helpers. Keep Hub and PyTorch integrations in
   Python and test their calls into the native core, including multiprocessing.
 - [x] Implement C++ and Python save/load round trips with versioned artifacts
-  for the four flat tokenizers, including configs, trained models and token files.
+  for the seven tokenizers, including configs, field vocabularies, trained
+  models for flat tokenizers and token files.
 - [x] Add optional Hugging Face Tokenizers support behind a private C ABI.
   Cover BPE, Unigram and WordPiece training, retraining and inference from
   files and the Python training iterator. The 3.x tests skip unsplit WordPiece.

@@ -116,6 +116,37 @@ int main(int argc, char** argv) {
         midi.options().max_duration)
         throw std::runtime_error("Maximum duration");
 
+    miditok::CPWord cp(expressive);
+    miditok::Octuple octuple({}, {.max_bar_embedding = 8});
+    miditok::MuMIDI mumidi;
+    for (auto* pooled : std::array<const miditok::CompoundTokenizer*, 3>{&cp, &octuple, &mumidi}) {
+        auto packed = pooled->encode_ids(triad);
+        const auto& seq = packed.at(0);
+        const auto full = pooled->encode(triad).at(0);
+        if (!seq.tokens.empty() || !seq.events.empty() || seq.ids != full.ids ||
+            seq.row_offsets != full.row_offsets || seq.width != pooled->row_width() ||
+            pooled->tokens_errors(seq) != 0 || pooled->decode(packed).note_count() != 4)
+            throw std::runtime_error("Compound encoding");
+        std::size_t offset = 0;
+        for (std::size_t i = 0; i < seq.size(); ++i) {
+            auto row = seq.row(i);
+            for (std::size_t col = 0; col < row.size(); ++col)
+                if (pooled->id_to_token(row[col], col) != full.tokens.at(offset++))
+                    throw std::runtime_error("Field lookup");
+        }
+        if (offset != seq.ids.size())
+            throw std::runtime_error("Incomplete rows");
+    }
+    const auto variable = mumidi.encode_ids(triad).at(0);
+    if (variable.row(0).size() != 3 || variable.row(3).size() != 5)
+        throw std::runtime_error("MuMIDI variable row width");
+    const auto phrase = octuple.add_to_vocab("Phrase_Start", 0);
+    octuple.save("octuple.json");
+    const auto restored_octuple = miditok::Octuple::load("octuple.json");
+    if (restored_octuple.token_to_id("Phrase_Start", 0) != phrase ||
+        restored_octuple.max_bar_embedding() != 8)
+        throw std::runtime_error("Octuple vocabulary");
+
     Phrase custom;
     const miditok::MusicTokenizer& base = custom;
     if (base.encode_ids(triad).at(0).ids.at(0) != base.token_to_id("Phrase_Start"))

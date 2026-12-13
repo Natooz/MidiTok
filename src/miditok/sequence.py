@@ -104,7 +104,11 @@ class TokSequence:
         ti_prev = 0
         for bi in range(1, len(ticks)):
             ti = ti_prev
-            while ti < len(self.events) and self.events[ti].time < ticks[bi]:
+            while ti < len(self.events):
+                step = self.events[ti]
+                event = step[0] if isinstance(step, list) else step
+                if event.time >= ticks[bi]:
+                    break
                 ti += 1
             if ti == len(self.events):
                 break

@@ -92,6 +92,8 @@ void MusicTokenizer::open_model(const std::string& source, std::size_t size,
 void MusicTokenizer::load_model(std::string json) { open_model(json, 0, {}); }
 void MusicTokenizer::train(std::size_t size, const std::string& model,
                            const std::vector<TokSequence>& samples, TrainingOptions options) {
+    if (!fields.empty())
+        throw std::invalid_argument("Subword training requires a flat vocabulary");
     if (size <= vocab().size())
         throw std::invalid_argument("Training vocabulary must exceed the base vocabulary");
     std::vector<TokenId> ids;
@@ -103,6 +105,8 @@ void MusicTokenizer::train(std::size_t size, const std::string& model,
 void MusicTokenizer::train(std::size_t size, const std::string& model,
                            const std::vector<std::filesystem::path>& files,
                            TrainingOptions options) {
+    if (!fields.empty())
+        throw std::invalid_argument("Subword training requires a flat vocabulary");
     if (size <= vocab().size())
         throw std::invalid_argument("Training vocabulary must exceed the base vocabulary");
     std::vector<TokenId> ids;

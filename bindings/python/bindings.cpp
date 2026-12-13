@@ -50,10 +50,35 @@ Score read_score(nb::handle input) {
 
 // The capsule owns the vector, even after the tokenizer has been collected.
 using IdArray = nb::ndarray<nb::numpy, TokenId, nb::ndim<1>, nb::c_contig>;
-nb::object id_array(std::vector<TokenId>&& ids) {
+using IdMatrix = nb::ndarray<nb::numpy, TokenId, nb::ndim<2>, nb::c_contig>;
+
+/// Restore nested lists from packed IDs, labels or events without padding short rows.
+nb::list rows(const TokSequence& stream, nb::list values) {
+    if (stream.width == 1 || !nb::len(values))
+        return values;
+    nb::list output;
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < stream.size(); ++i) {
+        const auto end = offset + stream.row(i).size();
+        output.append(nb::steal<nb::list>(PyList_GetSlice(values.ptr(), offset, end)));
+        offset = end;
+    }
+    return output;
+}
+nb::list python_ids(const TokSequence& stream) {
+    return rows(stream, nb::cast<nb::list>(nb::cast(stream.ids)));
+}
+
+/// Transfer contiguous buffers to NumPy and retain the original shape for empty scores.
+nb::object id_array(TokSequence& stream) {
+    if (!stream.width)
+        return python_ids(stream);
+    auto& ids = stream.ids;
     auto* data = new std::vector<TokenId>(std::move(ids));
     nb::capsule owner(data,
                       [](void* ptr) noexcept { delete static_cast<std::vector<TokenId>*>(ptr); });
+    if (stream.width > 1)
+        return IdMatrix(data->data(), {data->size() / stream.width, stream.width}, owner).cast();
     return IdArray(data->data(), {data->size()}, owner).cast();
 }
 
@@ -90,10 +115,10 @@ nb::object python_streams(const Streams& streams, bool combined) {
             tokens = nb::cast<nb::list>(nb::cast(stream.tokens));
             events = python_events(stream.events);
         }
-        output.append(sequence("ids"_a = stream.ids, "tokens"_a = tokens, "events"_a = events,
-                               "_ticks_bars"_a = stream.ticks_bars,
-                               "_ticks_beats"_a = stream.ticks_beats,
-                               "are_ids_encoded"_a = stream.are_ids_encoded));
+        output.append(sequence(
+            "ids"_a = python_ids(stream), "tokens"_a = rows(stream, tokens),
+            "events"_a = rows(stream, events), "_ticks_bars"_a = stream.ticks_bars,
+            "_ticks_beats"_a = stream.ticks_beats, "are_ids_encoded"_a = stream.are_ids_encoded));
     }
     if (combined && !streams.empty())
         return output[0];
@@ -102,12 +127,17 @@ nb::object python_streams(const Streams& streams, bool combined) {
 Events read_events(const MusicTokenizer& tokenizer, nb::handle events) {
     Events result;
     for (auto event : nb::iter(events)) {
+        if (nb::isinstance<nb::list>(event)) {
+            auto row = read_events(tokenizer, event);
+            result.insert(result.end(), row.begin(), row.end());
+            continue;
+        }
         auto label = nb::cast<std::string>(nb::str(event));
         const int time = nb::cast<int>(event.attr("time"));
         int program = 0, end = 0;
         nb::try_cast(event.attr("program"), program);
         nb::try_cast(event.attr("desc"), end);
-        result.push_back({tokenizer.token_to_id(label), time, program, end});
+        result.push_back({tokenizer.event_id(label), time, program, end});
     }
     return result;
 }
@@ -142,26 +172,39 @@ nb::object encode(const MusicTokenizer& tokenizer, nb::handle input, bool ids_on
         streams = ids_only ? tokenizer.encode_ids(score, apply, prepared, selected)
                            : tokenizer.encode(score, apply, prepared, selected);
     }
+    if (!streams.empty() && streams.front().truncated &&
+        PyErr_WarnEx(PyExc_UserWarning, "Score clipped to max_bar_embedding bars.", 1) < 0)
+        throw nb::python_error();
     if (!ids_only)
         return python_streams(streams, tokenizer.one_token_stream());
     nb::list result;
     for (auto& stream : streams)
-        result.append(id_array(std::move(stream.ids)));
+        result.append(id_array(stream));
     if (tokenizer.one_token_stream())
         return result[0];
     return result;
 }
 
 Streams read_streams(const MusicTokenizer& tokenizer, nb::object tokens, bool timing = false) {
-    if (nb::hasattr(tokens, "ids") || (nb::len(tokens) && (nb::isinstance<nb::str>(tokens[0]) ||
-                                                           (PyIndex_Check(tokens[0].ptr()) &&
-                                                            !nb::hasattr(tokens[0], "__len__")))))
+    const auto width = tokenizer.row_width();
+    // Disambiguate a single matrix from a list of tracks by inspecting the next dimension.
+    bool single = nb::hasattr(tokens, "ids");
+    if (!single && nb::len(tokens) && !nb::hasattr(tokens[0], "ids")) {
+        nb::object first = tokens[0];
+        if (width != 1 && nb::hasattr(first, "__len__") && nb::len(first))
+            first = first[0];
+        single = nb::isinstance<nb::str>(first) ||
+                 (PyIndex_Check(first.ptr()) && !nb::hasattr(first, "__len__"));
+    }
+    if (single ||
+        (!nb::len(tokens) && (tokenizer.one_token_stream() || nb::hasattr(tokens, "ndim"))))
         tokens = nb::make_tuple(tokens);
     Streams streams;
     for (auto item : nb::iter(tokens)) {
         auto& stream = streams.emplace_back();
         nb::object ids = nb::borrow<nb::object>(item);
         const bool full = nb::hasattr(item, "ids");
+        stream.width = width;
         if (full) {
             stream.are_ids_encoded = nb::cast<bool>(item.attr("are_ids_encoded"));
             ids = item.attr("ids");
@@ -171,19 +214,49 @@ Streams read_streams(const MusicTokenizer& tokenizer, nb::object tokens, bool ti
                 for (auto e : read_events(tokenizer, item.attr("events")))
                     stream.events.push_back(tokenizer.to_event(e));
             }
-            if (!nb::len(ids)) {
+            if (!nb::len(ids))
                 ids = item.attr("tokens");
-                if (!nb::len(ids)) {
-                    for (auto event : read_events(tokenizer, item.attr("events")))
-                        stream.ids.push_back(event.id);
-                    continue;
-                }
+            if (!nb::len(ids))
+                ids = item.attr("events");
+        }
+        if (width != 1) {
+            IdMatrix matrix;
+            if (width && nb::try_cast(ids, matrix, false)) {
+                if (matrix.shape(1) != width)
+                    throw nb::value_error("Unexpected compound row width");
+                if (matrix.size())
+                    stream.ids.assign(matrix.data(), matrix.data() + matrix.size());
+                continue;
             }
+            if (nb::hasattr(ids, "tolist"))
+                ids = ids.attr("tolist")();
+            if (!width)
+                stream.row_offsets.push_back(0);
+            for (auto row : nb::iter(ids)) {
+                if (width ? nb::len(row) != width
+                          : nb::len(row) < 3 || nb::len(row) > tokenizer.num_vocabs())
+                    throw nb::value_error("Unexpected compound row width");
+                std::size_t col = 0;
+                for (auto value : nb::iter(row)) {
+                    if (nb::isinstance<nb::str>(value) || nb::hasattr(value, "type_"))
+                        stream.ids.push_back(
+                            tokenizer.token_to_id(nb::cast<std::string>(nb::str(value)), col));
+                    else
+                        stream.ids.push_back(nb::cast<TokenId>(value));
+                    ++col;
+                }
+                if (!width)
+                    stream.row_offsets.push_back(stream.ids.size());
+            }
+            continue;
         }
         IdArray array;
         if (nb::try_cast(ids, array, false)) {
             if (array.size())
                 stream.ids.assign(array.data(), array.data() + array.size());
+        } else if (nb::len(ids) && nb::hasattr(ids[0], "type_")) {
+            for (auto event : read_events(tokenizer, ids))
+                stream.ids.push_back(event.id);
         } else if (nb::len(ids) && nb::isinstance<nb::str>(ids[0])) {
             for (auto label : nb::iter(ids))
                 stream.ids.push_back(tokenizer.token_to_id(nb::cast<std::string>(label)));
@@ -232,6 +305,12 @@ std::vector<TokenId> symbol_ids(nb::handle text) {
 
 void train(MusicTokenizer& self, std::size_t size, nb::object model, nb::object files,
            nb::object iterator, nb::kwargs kwargs) {
+    if (self.num_vocabs() > 1) {
+        if (PyErr_WarnEx(PyExc_UserWarning,
+                         "This tokenizer uses multiple vocabularies and cannot be trained.", 1) < 0)
+            throw nb::python_error();
+        return;
+    }
     std::string name = model.is_none() ? (self.is_trained() ? self.trained_model_name() : "BPE")
                                        : nb::cast<std::string>(model);
     miditok::TrainingOptions options;
@@ -356,6 +435,9 @@ nb::object config_object(const MusicTokenizer& self) {
         auto [beats, pos, res] = *midi->options().max_duration;
         options["max_duration"] = nb::make_tuple(beats, pos, res);
     }
+    if (auto pooled = dynamic_cast<const CompoundTokenizer*>(&self);
+        pooled && pooled->max_bar_embedding())
+        options["max_bar_embedding"] = pooled->max_bar_embedding();
     data["additional_params"] = options;
     return nb::module_::import_("miditok").attr("TokenizerConfig").attr("_from_serialized")(data);
 }
@@ -383,9 +465,18 @@ template <class Base> struct PyTokenizer : Base, PythonHooks {
         nb::inst_mark_ready(self);
         if (Py_TYPE(self.ptr()) == reinterpret_cast<PyTypeObject*>(nb::type<Base>().ptr()))
             return;
-        auto base = nb::cast<std::vector<std::string>>(self.attr("_create_base_vocabulary")());
-        for (const auto& token : base)
-            this->add_to_vocab(token);
+        auto base = self.attr("_create_base_vocabulary")();
+        if (this->num_vocabs() == 1) {
+            for (auto token : nb::iter(base))
+                this->add_to_vocab(nb::cast<std::string>(token));
+        } else {
+            std::size_t col = 0;
+            for (auto field : nb::iter(base)) {
+                for (auto token : nb::iter(field))
+                    this->add_to_vocab(nb::cast<std::string>(token), col);
+                ++col;
+            }
+        }
         this->graph = nb::cast<Graph>(self.attr("_create_token_types_graph")());
     }
     Streams score_to_tokens(const Score& score, bool ids_only, bool apply,
@@ -520,11 +611,17 @@ template <class Base> struct PyTokenizer : Base, PythonHooks {
                            nb_trampoline.base().attr(ticket.key)(editable(*this, events), tpq));
     }
     nb::list base_time_events(nb::list events, int tpq) const override {
-        return editable(*this, Base::add_time_events(read_events(*this, events), tpq));
+        auto timed = Base::add_time_events(read_events(*this, events), tpq);
+        if constexpr (std::is_base_of_v<CompoundTokenizer, Base>) {
+            TokSequence seq;
+            this->pack_rows(seq, timed, true);
+            return rows(seq, editable(*this, timed));
+        }
+        return editable(*this, timed);
     }
 };
 /// Restore an artifact or translate Python options before C++ construction.
-template <class Tokenizer> Tokenizer make_relative(nb::object config, nb::object params) {
+template <class Tokenizer> Tokenizer make_tokenizer(nb::object config, nb::object params) {
     if (!params.is_none())
         return Tokenizer::load(nb::cast<std::filesystem::path>(params));
     auto settings = read_config(config);
@@ -541,27 +638,44 @@ template <class Tokenizer> Tokenizer make_relative(nb::object config, nb::object
         }
         return MIDILike(std::move(settings), options);
     }
-    if constexpr (std::is_same_v<Tokenizer, Structured>) {
+    if constexpr (std::is_same_v<Tokenizer, Structured> ||
+                  std::is_base_of_v<CompoundTokenizer, Tokenizer>) {
         if (settings.use_control_changes &&
             PyErr_WarnEx(PyExc_UserWarning,
-                         "Control changes are not supported by Structured. Disabling them.", 1) < 0)
+                         "Control changes are not supported by this tokenizer. Disabling them.",
+                         1) < 0)
             throw nb::python_error();
         if (settings.use_key_signatures &&
             PyErr_WarnEx(PyExc_UserWarning,
-                         "Key signatures are not supported by Structured. Disabling them.", 1) < 0)
+                         "Key signatures are not supported by this tokenizer. Disabling them.",
+                         1) < 0)
             throw nb::python_error();
+    }
+    if constexpr (std::is_same_v<Tokenizer, CPWord>) {
+        if (settings.use_time_signatures && settings.use_rests &&
+            PyErr_WarnEx(PyExc_UserWarning, "CPWord may skip time signature changes during rests.",
+                         1) < 0)
+            throw nb::python_error();
+    }
+    if constexpr (std::is_same_v<Tokenizer, Octuple> || std::is_same_v<Tokenizer, MuMIDI>) {
+        CompoundTokenizer::Options options;
+        if (!config.is_none())
+            options.max_bar_embedding =
+                nb::cast<int>(config.attr("additional_params")
+                                  .attr("get")("max_bar_embedding", options.max_bar_embedding));
+        return Tokenizer(std::move(settings), options);
     }
     return Tokenizer(std::move(settings));
 }
 
-/// Bind the shared Python constructor and equality checks for time-shift tokenizers.
-template <class Tokenizer> void bind_relative(nb::module_& m, const char* name, const char* doc) {
+/// Bind the shared Python constructor and equality checks for built-in tokenizers.
+template <class Tokenizer> void bind_tokenizer(nb::module_& m, const char* name, const char* doc) {
     nb::class_<Tokenizer, MusicTokenizer, PyTokenizer<Tokenizer>>(m, name, doc)
         .def(
             "__init__",
             [](Tokenizer* self, nb::object config, nb::object params) {
                 auto* tokenizer =
-                    new (self) PyTokenizer<Tokenizer>(make_relative<Tokenizer>(config, params));
+                    new (self) PyTokenizer<Tokenizer>(make_tokenizer<Tokenizer>(config, params));
                 tokenizer->initialize();
             },
             "tokenizer_config"_a = nb::none(), "params"_a = nb::none(),
@@ -573,7 +687,15 @@ template <class Tokenizer> void bind_relative(nb::module_& m, const char* name, 
                 if constexpr (std::is_same_v<Tokenizer, MIDILike>)
                     if (a.options().max_duration != b.options().max_duration)
                         return false;
-                return a.vocab() == b.vocab() && a.vocab_model() == b.vocab_model() &&
+                if constexpr (std::is_base_of_v<CompoundTokenizer, Tokenizer>)
+                    if (a.max_bar_embedding() != b.max_bar_embedding())
+                        return false;
+                if (a.num_vocabs() != b.num_vocabs())
+                    return false;
+                for (std::size_t col = 0; col < a.num_vocabs(); ++col)
+                    if (a.vocab(col) != b.vocab(col))
+                        return false;
+                return a.vocab_model() == b.vocab_model() &&
                        a.config().to_json() == b.config().to_json();
             },
             nb::is_operator());
@@ -600,10 +722,15 @@ NB_MODULE(_core, m) {
             "tokenizer_config"_a = nb::none())
         .def("_create_base_vocabulary",
              [](const MusicTokenizer& self) {
-                 std::vector<std::string> tokens;
-                 for (TokenId i = self.config().special_tokens.size(); i < self.vocab().size(); ++i)
-                     tokens.push_back(self.id_to_token(i));
-                 return tokens;
+                 nb::list fields;
+                 for (std::size_t col = 0; col < self.num_vocabs(); ++col) {
+                     nb::list tokens;
+                     for (TokenId i = self.config().special_tokens.size();
+                          i < self.vocab(col).size(); ++i)
+                         tokens.append(self.id_to_token(i, col));
+                     fields.append(tokens);
+                 }
+                 return self.num_vocabs() == 1 ? nb::borrow<nb::list>(fields[0]) : fields;
              })
         .def("_create_token_types_graph", &MusicTokenizer::tokens_types_graph)
         .def(
@@ -640,7 +767,8 @@ NB_MODULE(_core, m) {
             [](const MusicTokenizer& self, nb::list events, int tpq) {
                 return dynamic_cast<const PythonHooks&>(self).base_time_events(events, tpq);
             },
-            nb::sig("def _add_time_events(self, events: list[Event], tpq: int) -> list[Event]"))
+            nb::sig("def _add_time_events(self, events: list[Event], tpq: int) -> list[Event] | "
+                    "list[list[Event]]"))
         .def("add_attribute_control",
              [](MusicTokenizer& self, nb::object control) {
                  dynamic_cast<PythonHooks&>(self).add_control(control);
@@ -656,12 +784,19 @@ NB_MODULE(_core, m) {
         .def_prop_ro(
             "vocab",
             [](const MusicTokenizer& self) {
-                nb::dict mapping;
-                for (TokenId id = 0; id < self.vocab().size(); ++id)
-                    mapping[nb::cast(self.id_to_token(id))] = id;
-                return nb::module_::import_("types").attr("MappingProxyType")(mapping);
+                auto proxy = nb::module_::import_("types").attr("MappingProxyType");
+                nb::list columns;
+                for (std::size_t col = 0; col < self.num_vocabs(); ++col) {
+                    nb::dict mapping;
+                    for (TokenId id = 0; id < self.vocab(col).size(); ++id)
+                        mapping[nb::cast(self.id_to_token(id, col))] = id;
+                    columns.append(proxy(mapping));
+                }
+                return self.num_vocabs() == 1 ? nb::borrow<nb::object>(columns[0])
+                                              : nb::object(columns);
             },
-            docs::MusicTokenizer_vocab, nb::sig("def vocab(self) -> Mapping[str, int]"))
+            docs::MusicTokenizer_vocab,
+            nb::sig("def vocab(self) -> Mapping[str, int] | list[Mapping[str, int]]"))
         .def(
             "__call__",
             [](nb::object self, nb::object obj, nb::args args, nb::kwargs kwargs) {
@@ -673,13 +808,45 @@ NB_MODULE(_core, m) {
             "Encode a score or MIDI path, or decode a token sequence.",
             nb::sig("def __call__(self, obj: object, /, *args, **kwargs) -> Score[Tick] | "
                     "TokSequence | list[TokSequence]"))
-        .def("__len__",
-             [](const MusicTokenizer& self) {
-                 return self.is_trained() ? self.vocab_model().size() : self.vocab().size();
+        .def("__len__", &MusicTokenizer::vocab_size)
+        .def_prop_ro(
+            "len",
+            [](const MusicTokenizer& self) -> nb::object {
+                if (self.num_vocabs() == 1)
+                    return nb::int_(self.vocab_size());
+                nb::list sizes;
+                for (std::size_t col = 0; col < self.num_vocabs(); ++col)
+                    sizes.append(self.vocab(col).size());
+                return sizes;
+            },
+            "Return the size of each field vocabulary or a single flat vocabulary size.",
+            nb::sig("def len(self) -> int | list[int]"))
+        .def(
+            "__getitem__",
+            [](const MusicTokenizer& self, const std::string& label) {
+                for (std::size_t field = 1; field < self.num_vocabs(); ++field)
+                    if (!self.vocab(field).contains(label))
+                        throw nb::value_error("Use tokenizer[field, label] for a compound token");
+                return self.token_to_id(label);
+            },
+            docs::MusicTokenizer_token_to_id)
+        .def(
+            "__getitem__",
+            [](const MusicTokenizer& self, TokenId id) {
+                if (self.num_vocabs() != 1)
+                    throw nb::type_error("Use tokenizer[field, id] for a compound token");
+                return self.id_to_token(id);
+            },
+            docs::MusicTokenizer_id_to_token)
+        .def("__getitem__",
+             [](const MusicTokenizer& self, std::pair<std::size_t, std::string> key) {
+                 return self.token_to_id(key.second, key.first);
              })
-        .def("__getitem__", &MusicTokenizer::token_to_id, docs::MusicTokenizer_token_to_id)
-        .def("__getitem__", &MusicTokenizer::id_to_token, docs::MusicTokenizer_id_to_token)
-        .def("add_to_vocab", &MusicTokenizer::add_to_vocab, "token"_a,
+        .def("__getitem__",
+             [](const MusicTokenizer& self, std::pair<std::size_t, TokenId> key) {
+                 return self.id_to_token(key.second, key.first);
+             })
+        .def("add_to_vocab", &MusicTokenizer::add_to_vocab, "token"_a, "vocab_idx"_a = 0,
              docs::MusicTokenizer_add_to_vocab)
         .def_prop_ro("config", &config_object, docs::MusicTokenizer_config,
                      nb::sig("def config(self) -> TokenizerConfig"))
@@ -701,13 +868,23 @@ NB_MODULE(_core, m) {
         .def_prop_ro("is_trained", &MusicTokenizer::is_trained)
         .def_prop_ro("_model_name", &MusicTokenizer::trained_model_name)
         .def_prop_ro("vocab_model", &MusicTokenizer::vocab_model)
-        .def_prop_ro("vocab_size",
+        .def_prop_ro("vocab_size", &MusicTokenizer::vocab_size)
+        .def_prop_ro("is_multi_voc",
+                     [](const MusicTokenizer& self) { return self.num_vocabs() > 1; })
+        .def_prop_ro("vocab_types_idx",
                      [](const MusicTokenizer& self) {
-                         return self.is_trained() ? self.vocab_model().size() : self.vocab().size();
+                         auto indices = self.vocab_types_idx();
+                         if (!self.row_width())
+                             for (auto type : {"Velocity", "Duration", "Tempo"})
+                                 if (indices.contains(type))
+                                     indices[type] -= int(self.num_vocabs());
+                         return indices;
                      })
-        .def_prop_ro("is_multi_voc", [](const MusicTokenizer&) { return false; })
         .def_prop_ro("io_format",
                      [](const MusicTokenizer& self) {
+                         if (self.num_vocabs() > 1)
+                             return self.one_token_stream() ? nb::make_tuple("T", "C")
+                                                            : nb::make_tuple("I", "T", "C");
                          return self.one_token_stream() ? nb::make_tuple("T")
                                                         : nb::make_tuple("I", "T");
                      })
@@ -723,12 +900,14 @@ NB_MODULE(_core, m) {
         .def_prop_ro("pad_token_id",
                      [](const MusicTokenizer& self) { return self.token_to_id("PAD_None"); })
         .def("token_ids_of_type", &MusicTokenizer::token_ids_of_type, "token_type"_a,
-             docs::MusicTokenizer_token_ids_of_type)
-        .def("token_id_type",
-             [](const MusicTokenizer& self, TokenId id) {
-                 auto& label = self.id_to_token(id);
-                 return label.substr(0, label.find('_'));
-             })
+             "vocab_id"_a = 0, docs::MusicTokenizer_token_ids_of_type)
+        .def(
+            "token_id_type",
+            [](const MusicTokenizer& self, TokenId id, std::size_t col) {
+                const auto& label = self.id_to_token(id, col);
+                return label.substr(0, label.find('_'));
+            },
+            "id_"_a, "vocab_id"_a = 0)
         .def_static(
             "_adjust_time_to_tpb",
             [](nb::ndarray<nb::numpy, int, nb::ndim<1>, nb::c_contig> times, nb::object sections,
@@ -771,11 +950,12 @@ NB_MODULE(_core, m) {
             nb::sig("def encode_ids(self, score: Score[Tick] | str | PathLike[str], apply_model: "
                     "bool = True, no_preprocess_score: bool = False, attribute_controls_indexes: "
                     "Mapping[int, Mapping[int, Sequence[int] | bool]] | None = None) -> "
-                    "NDArray[uint32] | list[NDArray[uint32]]"))
+                    "NDArray[uint32] | list[NDArray[uint32]] | list[list[int]]"))
         .def("decode", &decode, "tokens"_a, "programs"_a = nb::none(), "output_path"_a = nb::none(),
              docs::MusicTokenizer_decode,
              nb::sig("def decode(self, tokens: TokSequence | Sequence[TokSequence] | Sequence[int] "
-                     "| Sequence[Sequence[int]] | NDArray[uint32] | Sequence[NDArray[uint32]], "
+                     "| Sequence[Sequence[int]] | Sequence[Sequence[Sequence[int]]] | "
+                     "NDArray[uint32] | Sequence[NDArray[uint32]], "
                      "programs: Sequence[tuple[int, bool]] | None = None, output_path: str | "
                      "PathLike[str] | None = None) -> Score[Tick]"))
         .def(
@@ -808,10 +988,10 @@ NB_MODULE(_core, m) {
             [](const MusicTokenizer& self, nb::object input, bool bytes) {
                 auto stream = read_streams(self, input).at(0);
                 self.complete_sequence(stream);
-                input.attr("tokens") = stream.tokens;
+                input.attr("tokens") = rows(stream, nb::cast<nb::list>(nb::cast(stream.tokens)));
                 if (!nb::len(nb::object(input.attr("ids"))))
-                    input.attr("ids") = stream.ids;
-                if (bytes)
+                    input.attr("ids") = python_ids(stream);
+                if (bytes && stream.width == 1)
                     input.attr("bytes") = byte_values(stream.ids, true);
             },
             "seq"_a, "complete_bytes"_a = false, docs::MusicTokenizer_complete_sequence)
@@ -829,15 +1009,14 @@ NB_MODULE(_core, m) {
                  return tokens;
              })
         .def("_tokens_to_ids",
-             [](const MusicTokenizer& self, const std::vector<std::string>& labels) {
-                 std::vector<TokenId> ids;
-                 for (auto& token : labels)
-                     ids.push_back(self.token_to_id(token));
-                 return ids;
+             [](const MusicTokenizer& self, nb::object labels) {
+                 if (!nb::len(labels))
+                     return nb::list();
+                 return python_ids(read_streams(self, labels).at(0));
              })
         .def_prop_ro(
             "_vocab_base", [](nb::object self) { return self.attr("vocab"); },
-            nb::sig("def _vocab_base(self) -> Mapping[str, int]"))
+            nb::sig("def _vocab_base(self) -> Mapping[str, int] | list[Mapping[str, int]]"))
         .def_prop_ro("_vocab_base_id_to_byte",
                      [](const MusicTokenizer& self) {
                          nb::dict result;
@@ -880,9 +1059,12 @@ NB_MODULE(_core, m) {
                     "TokSequence | "
                     "list[TokSequence] | dict[str, object]"));
 
-    bind_relative<TSD>(m, "TSD", docs::TSD);
-    bind_relative<MIDILike>(m, "MIDILike", docs::MIDILike);
-    bind_relative<Structured>(m, "Structured", docs::Structured);
+    bind_tokenizer<CPWord>(m, "CPWord", docs::CPWord);
+    bind_tokenizer<Octuple>(m, "Octuple", docs::Octuple);
+    bind_tokenizer<MuMIDI>(m, "MuMIDI", docs::MuMIDI);
+    bind_tokenizer<TSD>(m, "TSD", docs::TSD);
+    bind_tokenizer<MIDILike>(m, "MIDILike", docs::MIDILike);
+    bind_tokenizer<Structured>(m, "Structured", docs::Structured);
 
     nb::class_<REMI, MusicTokenizer, PyTokenizer<REMI>>(m, "REMI", docs::REMI)
         .def(
