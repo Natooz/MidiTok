@@ -15,6 +15,7 @@
 #include <nanobind/trampoline.h>
 #include <string_view>
 #include <symusic/arrow.h>
+#include <thread>
 #include <unordered_map>
 
 namespace nb = nanobind;
@@ -48,6 +49,23 @@ Score read_score(nb::handle input) {
     auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(pair[1].ptr(), "arrow_array"));
     nb::gil_scoped_release release;
     return symusic::score_from_arrow<symusic::Tick>(*schema, *array);
+}
+
+/// Translate omitted axes into empty lists for both augmentation entry points.
+AugmentationOptions augmentation_options(nb::object pitches, nb::object velocities,
+                                         nb::object durations, bool combine, bool restrict_range,
+                                         Range velocity_range, bool ticks, double minimum) {
+    AugmentationOptions options;
+    if (!pitches.is_none())
+        options.pitch_offsets = nb::cast<std::vector<int>>(pitches);
+    if (!velocities.is_none())
+        options.velocity_offsets = nb::cast<std::vector<int>>(velocities);
+    if (!durations.is_none())
+        options.duration_offsets = nb::cast<std::vector<double>>(durations);
+    options.all_offset_combinations = combine;
+    options.restrict_on_program_tessitura = restrict_range;
+    options.limits = {velocity_range, ticks, minimum};
+    return options;
 }
 
 // The capsule owns the vector, even after the tokenizer has been collected.
@@ -895,6 +913,101 @@ NB_MODULE(_core, m) {
             return nb::make_tuple(nb::capsule(&batch.schema.value, "arrow_schema"),
                                   nb::capsule(&batch.array.value, "arrow_array"));
         });
+
+    m.def("augment_score", [](nb::object input, int pitch, int velocity, double duration,
+                              Range velocity_range, bool ticks, double minimum, bool copy) {
+        auto score = read_score(input);
+        {
+            nb::gil_scoped_release release;
+            score = augment_score(std::move(score), pitch, velocity, duration,
+                                  {velocity_range, ticks, minimum});
+        }
+        auto result = python_score(score);
+        if (copy)
+            return result;
+        // Keep the Python score and track objects alive for callers holding references.
+        auto tracks = input.attr("tracks");
+        auto updated = result.attr("tracks");
+        for (std::size_t i = 0; i < score.tracks.size(); ++i)
+            tracks[i].attr("notes") = updated[i].attr("notes");
+        return input;
+    }, "score"_a, "pitch_offset"_a = 0, "velocity_offset"_a = 0, "duration_offset"_a = 0.,
+    "velocity_range"_a = Range{1, 127}, "duration_in_ticks"_a = false, "min_duration"_a = 0.03125,
+    "augment_copy"_a = true, docs::miditok_augment_score,
+    nb::sig("def augment_score(score: Score[Tick], pitch_offset: int = 0, velocity_offset: int = 0, "
+            "duration_offset: float = 0, velocity_range: tuple[int, int] = (1, 127), "
+            "duration_in_ticks: bool = False, min_duration: float = 0.03125, "
+            "augment_copy: bool = True) -> Score[Tick]"));
+    m.def("augment_score_multiple_offsets",
+        [](nb::object input, nb::object pitches, nb::object velocities, nb::object durations,
+           bool combine, bool restrict_range, Range velocity_range, bool ticks, double minimum) {
+            auto options = augmentation_options(pitches, velocities, durations, combine,
+                                                restrict_range, velocity_range, ticks, minimum);
+            auto score = read_score(input);
+            std::vector<std::pair<AugmentationOffsets, Score>> variants;
+            {
+                nb::gil_scoped_release release;
+                variants = augment_score_multiple_offsets(score, options);
+            }
+            nb::list result;
+            for (const auto& [offsets, variant] : variants)
+                result.append(nb::make_tuple(nb::make_tuple(offsets[0], offsets[1], offsets[2]),
+                                             python_score(variant)));
+            return result;
+        }, "score"_a, "pitch_offsets"_a = nb::none(), "velocity_offsets"_a = nb::none(),
+        "duration_offsets"_a = nb::none(), "all_offset_combinations"_a = false,
+        "restrict_on_program_tessitura"_a = true, "velocity_range"_a = Range{1, 127},
+        "duration_in_ticks"_a = false, "min_duration"_a = 0.03125,
+        docs::miditok_augment_score_multiple_offsets,
+        nb::sig("def augment_score_multiple_offsets(score: Score[Tick], pitch_offsets: Sequence[int] | None = None, "
+                "velocity_offsets: Sequence[int] | None = None, duration_offsets: Sequence[float] | None = None, "
+                "all_offset_combinations: bool = False, restrict_on_program_tessitura: bool = True, "
+                "velocity_range: tuple[int, int] = (1, 127), duration_in_ticks: bool = False, "
+                "min_duration: float = 0.03125) -> list[tuple[tuple[int, int, int], Score[Tick]]]"));
+    m.def("augment_dataset",
+        [](const std::filesystem::path& root, nb::object pitches, nb::object velocities,
+           nb::object durations, bool combine, bool restrict_range, Range velocity_range, bool ticks,
+           double minimum, std::optional<std::filesystem::path> output, bool copy, bool report,
+           int workers) {
+            auto options = augmentation_options(pitches, velocities, durations, combine,
+                                                restrict_range, velocity_range, ticks, minimum);
+            AugmentationDatasetOptions files{output.value_or(root), copy, report, workers};
+            // Only ABC files need the optional Symusic Python converters.
+            files.read_abc = [](const std::filesystem::path& path) {
+                nb::gil_scoped_acquire acquire;
+                try {
+                    return read_score(nb::cast(path));
+                } catch (const nb::python_error& error) {
+                    if (error.matches(nb::module_::import_("symusic").attr("ParseError")))
+                        throw symusic::ParseError(error.what());
+                    throw;
+                }
+            };
+            files.write_abc = [](const Score& score, const std::filesystem::path& path) {
+                nb::gil_scoped_acquire acquire;
+                python_score(score).attr("write_abc")(path);
+            };
+            std::size_t count;
+            {
+                nb::gil_scoped_release release;
+                count = augment_dataset(root, options, files);
+            }
+            if (!count && PyErr_WarnEx(PyExc_UserWarning, "No supported music files found.", 1) < 0)
+                throw nb::python_error();
+        }, "data_path"_a, "pitch_offsets"_a = nb::none(), "velocity_offsets"_a = nb::none(),
+        "duration_offsets"_a = nb::none(), "all_offset_combinations"_a = false,
+        "restrict_on_program_tessitura"_a = true, "velocity_range"_a = Range{1, 127},
+        "duration_in_ticks"_a = false, "min_duration"_a = 0.03125, "out_path"_a = nb::none(),
+        "copy_original_in_new_location"_a = true, "save_data_aug_report"_a = true,
+        "parallel_workers_size"_a = std::min(32u, std::thread::hardware_concurrency() + 4),
+        docs::miditok_augment_dataset,
+        nb::sig("def augment_dataset(data_path: str | PathLike[str], pitch_offsets: Sequence[int] | None = None, "
+                "velocity_offsets: Sequence[int] | None = None, duration_offsets: Sequence[float] | None = None, "
+                "all_offset_combinations: bool = False, restrict_on_program_tessitura: bool = True, "
+                "velocity_range: tuple[int, int] = (1, 127), duration_in_ticks: bool = False, "
+                "min_duration: float = 0.03125, out_path: str | PathLike[str] | None = None, "
+                "copy_original_in_new_location: bool = True, save_data_aug_report: bool = True, "
+                "parallel_workers_size: int = ...) -> None"));
 
     m.def("compute_ticks_per_beat", &compute_ticks_per_beat, "time_sig_denominator"_a,
           "time_division"_a, "Return ticks per beat for a time signature denominator.");

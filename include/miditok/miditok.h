@@ -24,6 +24,53 @@ using Programs = std::vector<std::pair<int, bool>>;
 using Graph = std::map<std::string, std::set<std::string>>;
 using ControlIndexes = std::map<int, std::map<int, std::vector<int>>>;
 
+/// Velocity bounds are inclusive. Duration offsets and the minimum use the same unit.
+struct AugmentationLimits {
+    Range velocity_range{1, 127};
+    bool duration_in_ticks = false;
+    double min_duration = 0.03125;
+};
+
+/// Requested shifts for one score or a directory of scores.
+struct AugmentationOptions {
+    std::vector<int> pitch_offsets, velocity_offsets;
+    std::vector<double> duration_offsets;
+    bool all_offset_combinations = false, restrict_on_program_tessitura = true;
+    AugmentationLimits limits;
+};
+
+/// Destination and worker settings for dataset augmentation. A host may supply
+/// ABC converters alongside the built-in MIDI reader and writer.
+struct AugmentationDatasetOptions {
+    std::filesystem::path out_path;
+    bool copy_original_in_new_location = true, save_data_aug_report = true;
+    int parallel_workers_size = 1;
+    Score (*read_abc)(const std::filesystem::path&) = nullptr;
+    void (*write_abc)(const Score&, const std::filesystem::path&) = nullptr;
+};
+
+/// Shift pitches in semitones, clip shifted velocities and shorten or extend notes.
+/// Durations use quarter notes unless duration_in_ticks is true. Negative shifts
+/// respect min_duration. Only velocity changes apply to drums. Throws if a shifted
+/// pitch leaves MIDI range. Python's augment_copy=False updates the input score.
+Score augment_score(Score score, int pitch_offset = 0, int velocity_offset = 0,
+                    double duration_offset = 0, AugmentationLimits limits = {});
+
+using AugmentationOffsets = std::array<int, 3>;
+/// Return independent scores paired with (semitones, velocity, duration ticks).
+/// Filter pitch shifts by each program's range or by MIDI limits. Request
+/// all_offset_combinations to include pairs and triples as well as single shifts.
+std::vector<std::pair<AugmentationOffsets, Score>>
+augment_score_multiple_offsets(const Score& score, const AugmentationOptions& options);
+
+/// Augment a music directory recursively, preserving relative paths. Write variants
+/// such as song#p2_v5_d-240.mid beside the originals or under out_path. Optionally
+/// copy originals and write data_augmentation_report.txt. C++ returns the number
+/// of input files found. Python warns when the directory contains no music.
+std::size_t augment_dataset(const std::filesystem::path& data_path,
+                            const AugmentationOptions& options,
+                            const AugmentationDatasetOptions& files = {});
+
 /// Merge tracks in place, optionally grouping by program with all drums together.
 void merge_tracks(Score& score, bool effects = true, bool by_program = false);
 /// Trim overlapping notes of the same pitch in onset order.

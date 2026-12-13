@@ -37,9 +37,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         name = item.originalname
         params = item.callspec.params if hasattr(item, "callspec") else {}
         # Match only the absent API, so unrelated errors still fail.
-        if name == "test_augment_dataset":
-            feature = "miditok.data_augmentation"
-        elif name in {"test_from_pretrained_local", "test_autotokenizer"}:
+        if name in {"test_from_pretrained_local", "test_autotokenizer"}:
             feature = "save_pretrained"
         elif name == "test_push_and_load_to_hf_hub":
             feature = "push_to_hub"
@@ -55,13 +53,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             feature = "split_tokens_files_to_subsequences"
         else:
             continue
-        error = (
-            ModuleNotFoundError if name == "test_augment_dataset" else AttributeError
-        )
         item.add_marker(
             pytest.mark.xfail(
                 reason=f"{feature} is pending in the 4.x port",
-                raises=pytest.RaisesExc(error, match=rf"'{re.escape(feature)}'$"),
+                raises=pytest.RaisesExc(
+                    AttributeError, match=rf"'{re.escape(feature)}'$"
+                ),
                 strict=True,
             )
         )

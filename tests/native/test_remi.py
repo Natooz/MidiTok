@@ -151,6 +151,9 @@ def test_installed_api() -> None:
         miditok.BEAT,
         miditok.MMM,
         miditok.PerTok,
+        miditok.data_augmentation.augment_score,
+        miditok.data_augmentation.augment_score_multiple_offsets,
+        miditok.data_augmentation.augment_dataset,
     ):
         assert obj.__doc__
         description = obj.__doc__.splitlines()[-1]

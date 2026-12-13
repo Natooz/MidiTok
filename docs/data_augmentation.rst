@@ -1,12 +1,29 @@
-========================
 Data augmentation
-========================
+=================
 
-Data augmentation is a technique to artificially increases the size of a dataset by applying various transformations on to the existing data. These transformations consist in altering one or several attributes of the original data. In the context of images, they can include operations such as rotation, scaling, cropping or color adjustments. This is more tricky in the case of natural language, where the meaning of the sentences can easily diverge following how the text is modified, but some techniques such as paraphrase generation or back translation can fill this purpose.
+Use ``augment_score`` to transpose a score, adjust note velocities or change
+note durations before tokenization. For example, at 480 ticks per quarter,
+the following call transposes pitched tracks up two semitones and shortens
+their notes by 120 ticks, down to a minimum of 15 ticks. All tracks, including
+drums, gain five velocity units up to a maximum of 127.
 
-The purpose of data augmentation is to introduce variability and diversity into the training data without collecting additional real-world data. Data augmentation can be important and increase a model's learning and generalization, as it exposes it to a wider range of variations and patterns present in the data. In turn it can increases its robustness and decrease overfitting.
+.. code-block:: python
 
-MidiTok allows to perform data augmentation, on the MIDI level and token level. Transformations can be made by increasing the values of the velocities and durations of notes, or by shifting their pitches by octaves. Data augmentation is highly recommended to train a model, in order to help a model to learn the global and local harmony of music. In large datasets such as the `Lakh <https://colinraffel.com/projects/lmd/>`_ or `Meta MIDI <https://zenodo.org/records/5142664>`_ datasets, MIDI files can have various ranges of velocity, duration values, and pitch. By augmenting the data, thus creating more diversified data samples, a model can better generalize learning the melody, harmony and music features rather than learning specific recurrent token successions.
+    from miditok.data_augmentation import augment_score
+    from symusic import Score
+
+    score = Score.read_midi("song.mid")
+    shifted = augment_score(score, pitch_offset=2, velocity_offset=5, duration_offset=-0.25)
+
+The original score stays unchanged unless you pass ``augment_copy=False``.
+Set ``duration_in_ticks=True`` to specify both the offset and minimum in ticks.
+
+Use ``augment_score_multiple_offsets`` for several variants or ``augment_dataset``
+for a directory. Both skip transpositions that take any instrument outside
+its recommended range. Set ``restrict_on_program_tessitura=False`` to allow
+the full MIDI pitch range from 0 to 127. By default, each shift produces a
+separate variant. Set ``all_offset_combinations=True`` to also combine shifts.
 
 .. automodule:: miditok.data_augmentation
     :members:
+    :imported-members:

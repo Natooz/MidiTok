@@ -37,7 +37,7 @@ endif()
 add_library(miditok STATIC src/music_tokenizer.cpp src/preprocess.cpp src/utils.cpp src/vocabulary.cpp
     src/remi.cpp src/beat.cpp src/mmm.cpp src/pertok.cpp src/time_shift.cpp src/compound.cpp
     src/compound_decode.cpp src/decode.cpp src/validation.cpp src/attributes.cpp
-    src/serialization.cpp src/model.cpp)
+    src/serialization.cpp src/model.cpp src/augmentation.cpp)
 target_include_directories(miditok PRIVATE "${NLOHMANN_JSON_INCLUDE_DIR}")
 add_library(miditok::miditok ALIAS miditok)
 target_compile_features(miditok PUBLIC cxx_std_20)
@@ -45,7 +45,8 @@ target_include_directories(miditok PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(miditok PUBLIC symusic::symusic)
+find_package(Threads REQUIRED)
+target_link_libraries(miditok PUBLIC symusic::symusic PRIVATE Threads::Threads)
 set_target_properties(miditok PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 option(MIDITOK_WITH_MODELS "Train and apply Hugging Face tokenizers" OFF)

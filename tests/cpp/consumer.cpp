@@ -60,6 +60,26 @@ int main(int argc, char** argv) {
         decoded.tracks.at(0).notes.at(1) != Note(9, 1, 62, 127))
         throw std::runtime_error("Decoded notes");
 
+    const auto shifted = miditok::augment_score(score, 2, 10, -0.5);
+    if (shifted.tracks[0].notes[0] != Note(0, 240, 62, 74) ||
+        shifted.tracks[0].notes[1] != Note(2160, 15, 64, 127) ||
+        score.tracks[0].notes[1] != Note(2160, 240, 62, 120))
+        throw std::runtime_error("Score augmentation or input mutation");
+    const auto variants = miditok::augment_score_multiple_offsets(
+        score, {.pitch_offsets = {2}, .velocity_offsets = {10}, .duration_offsets = {-0.5},
+                .all_offset_combinations = true});
+    if (variants.size() != 7 || variants.back().first != miditok::AugmentationOffsets{2, 10, -240} ||
+        variants.back().second.tracks[0].notes != shifted.tracks[0].notes)
+        throw std::runtime_error("Combined augmentation offsets");
+
+    std::filesystem::create_directories("dataset");
+    score.write_midi("dataset/song.mid");
+    const auto files = miditok::augment_dataset(
+        "dataset", {.duration_offsets = {-0.5}}, {.out_path = "dataset/augmented"});
+    const auto shortened = miditok::Score::read_midi("dataset/augmented/song#d-240.mid");
+    if (files != 1 || shortened.tracks.at(0).notes.at(1) != Note(2160, 15, 62, 120))
+        throw std::runtime_error("Dataset augmentation");
+
     score.tracks.emplace_back("Guitar", 24).notes.emplace_back(0, 480, 61, 64);
     config.use_programs = true;
     for (bool combined : {true, false}) {

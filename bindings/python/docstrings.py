@@ -8,7 +8,7 @@ docs = {}
 for path in sorted(Path("xml").glob("*miditok*.xml")):
     # The input is the build's own Doxygen output.
     compound = ET.parse(path).find("compounddef")  # noqa: S314
-    if compound is None or compound.get("kind") not in {"class", "struct"}:
+    if compound is None or compound.get("kind") not in {"class", "struct", "namespace"}:
         continue
     name = compound.findtext("compoundname", "").split("::")[-1]
     for node in [compound, *compound.findall(".//memberdef[@kind='function']")]:
