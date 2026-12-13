@@ -122,7 +122,8 @@ nb::object python_streams(const Streams& streams, bool combined) {
             "events"_a = rows(stream, events), "_ticks_bars"_a = stream.ticks_bars,
             "_ticks_beats"_a = stream.ticks_beats, "are_ids_encoded"_a = stream.are_ids_encoded));
     }
-    if (combined && !streams.empty())
+    // MMM can also save and reload multiple separate streams.
+    if (combined && streams.size() == 1)
         return output[0];
     return output;
 }
@@ -165,24 +166,29 @@ ControlIndexes selected_controls(nb::object indexes) {
     return result;
 }
 nb::object encode(const MusicTokenizer& tokenizer, nb::handle input, bool ids_only, bool apply,
-                  bool prepared, nb::object controls) {
+                  bool prepared, nb::object controls, bool concatenate = true) {
     auto score = read_score(input);
     auto selected = selected_controls(controls);
     Streams streams;
     {
         nb::gil_scoped_release release;
-        streams = ids_only ? tokenizer.encode_ids(score, apply, prepared, selected)
-                           : tokenizer.encode(score, apply, prepared, selected);
+        if (!concatenate)
+            streams = dynamic_cast<const MMM&>(tokenizer).encode_tracks(
+                score, apply, prepared, selected, ids_only);
+        else
+            streams = ids_only ? tokenizer.encode_ids(score, apply, prepared, selected)
+                               : tokenizer.encode(score, apply, prepared, selected);
     }
     if (!streams.empty() && streams.front().truncated &&
         PyErr_WarnEx(PyExc_UserWarning, "Score clipped to max_bar_embedding bars.", 1) < 0)
         throw nb::python_error();
+    const bool combined = concatenate && tokenizer.one_token_stream();
     if (!ids_only)
-        return python_streams(streams, tokenizer.one_token_stream());
+        return python_streams(streams, combined);
     nb::list result;
     for (auto& stream : streams)
         result.append(id_array(stream));
-    if (tokenizer.one_token_stream())
+    if (combined)
         return result[0];
     return result;
 }
@@ -215,8 +221,18 @@ Streams read_streams(const MusicTokenizer& tokenizer, nb::object tokens, bool ti
             if (timing) {
                 nb::try_cast(item.attr("_ticks_bars"), stream.ticks_bars);
                 nb::try_cast(item.attr("_ticks_beats"), stream.ticks_beats);
-                for (auto e : read_events(tokenizer, item.attr("events")))
-                    stream.events.push_back(tokenizer.to_event(e));
+                if (width == 1) {
+                    // Track splitting retains the original event descriptions, including durations.
+                    for (auto e : nb::iter(item.attr("events")))
+                        stream.events.push_back({nb::cast<std::string>(e.attr("type_")),
+                                                 nb::cast<decltype(Event::value)>(e.attr("value")),
+                                                 nb::cast<int>(e.attr("time")),
+                                                 nb::cast<int>(e.attr("program")),
+                                                 nb::cast<decltype(Event::desc)>(e.attr("desc"))});
+                } else {
+                    for (auto e : read_events(tokenizer, item.attr("events")))
+                        stream.events.push_back(tokenizer.to_event(e));
+                }
             }
             if (!nb::len(ids))
                 ids = item.attr("tokens");
@@ -412,12 +428,10 @@ TokenizerConfig read_config(nb::object config) {
     }
     return settings;
 }
-REMI make_remi(nb::object config, std::optional<int> max_bar, nb::object params) {
-    if (!params.is_none())
-        return REMI::load(nb::cast<std::filesystem::path>(params));
+REMI::Options read_remi_options(nb::object config, std::optional<int> max_bar = std::nullopt) {
     REMI::Options options{max_bar};
     if (config.is_none())
-        return REMI({}, options);
+        return options;
     auto extra = nb::cast<nb::dict>(config.attr("additional_params"));
     if (extra.contains("max_bar_embedding"))
         options.max_bar_embedding = nb::cast<std::optional<int>>(extra["max_bar_embedding"]);
@@ -425,17 +439,34 @@ REMI make_remi(nb::object config, std::optional<int> max_bar, nb::object params)
         options.use_bar_end_tokens = nb::cast<bool>(extra["use_bar_end_tokens"]);
     if (extra.contains("add_trailing_bars"))
         options.add_trailing_bars = nb::cast<bool>(extra["add_trailing_bars"]);
-    return REMI(read_config(config), options);
+    return options;
+}
+REMI make_remi(nb::object config, std::optional<int> max_bar, nb::object params) {
+    if (!params.is_none())
+        return REMI::load(nb::cast<std::filesystem::path>(params));
+    return REMI(read_config(config), read_remi_options(config, max_bar));
 }
 nb::object config_object(const MusicTokenizer& self) {
     auto data = nb::module_::import_("json").attr("loads")(self.config().to_json());
     nb::dict options;
-    if (auto remi = dynamic_cast<const REMI*>(&self)) {
+    const auto* mmm = dynamic_cast<const MMM*>(&self);
+    const auto* tokenizer = mmm ? &mmm->base_tokenizer() : &self;
+    if (mmm)
+        options["base_tokenizer"] = mmm->base_name();
+    if (auto performance = dynamic_cast<const PerTok*>(&self)) {
+        const auto& timing = performance->options();
+        options["ticks_per_quarter"] = timing.ticks_per_quarter;
+        options["use_microtiming"] = timing.use_microtiming;
+        options["max_microtiming_shift"] = timing.max_microtiming_shift;
+        options["num_microtiming_bins"] = timing.num_microtiming_bins;
+        options["use_position_toks"] = timing.use_position_toks;
+    }
+    if (auto remi = dynamic_cast<const REMI*>(tokenizer)) {
         options["max_bar_embedding"] = remi->options().max_bar_embedding;
         options["use_bar_end_tokens"] = remi->options().use_bar_end_tokens;
         options["add_trailing_bars"] = remi->options().add_trailing_bars;
     }
-    if (auto midi = dynamic_cast<const MIDILike*>(&self); midi && midi->options().max_duration) {
+    if (auto midi = dynamic_cast<const MIDILike*>(tokenizer); midi && midi->options().max_duration) {
         auto [beats, pos, res] = *midi->options().max_duration;
         options["max_duration"] = nb::make_tuple(beats, pos, res);
     }
@@ -507,7 +538,7 @@ template <class Base> struct PyTokenizer : Base, PythonHooks {
     nb::object base_encode(nb::object score, nb::object indexes) const override {
         return python_streams(
             Base::score_to_tokens(read_score(score), false, false, selected_controls(indexes)),
-            this->one_token_stream());
+            this->combine_tracks());
     }
     Events create_global_events(const Score& score) const override {
         constexpr auto name = "_create_global_events";
@@ -632,19 +663,47 @@ std::array<int, 3> read_duration(nb::object value) {
     }
     return nb::cast<std::array<int, 3>>(value);
 }
+/// Parse the optional maximum note duration for MIDILike, including inside MMM.
+MIDILike::Options read_midi_options(nb::object config) {
+    MIDILike::Options options;
+    if (!config.is_none()) {
+        nb::object value = config.attr("additional_params").attr("get")("max_duration");
+        if (!value.is_none())
+            options.max_duration = read_duration(value);
+    }
+    return options;
+}
 /// Restore an artifact or translate Python options before C++ construction.
 template <class Tokenizer> Tokenizer make_tokenizer(nb::object config, nb::object params) {
     if (!params.is_none())
         return Tokenizer::load(nb::cast<std::filesystem::path>(params));
     auto settings = read_config(config);
-    if constexpr (std::is_same_v<Tokenizer, MIDILike>) {
-        MIDILike::Options options;
-        if (!config.is_none()) {
-            nb::object value = config.attr("additional_params").attr("get")("max_duration");
-            if (!value.is_none())
-                options.max_duration = read_duration(value);
-        }
-        return MIDILike(std::move(settings), options);
+    if constexpr (std::is_same_v<Tokenizer, PerTok>) {
+        if (config.is_none())
+            throw nb::value_error("PerTok requires ticks_per_quarter");
+        auto get = config.attr("additional_params").attr("get");
+        return PerTok(std::move(settings), {nb::cast<int>(get("ticks_per_quarter", 0)),
+                                            nb::cast<bool>(get("use_microtiming", false)),
+                                            nb::cast<double>(get("max_microtiming_shift", 0.)),
+                                            nb::cast<int>(get("num_microtiming_bins", 0)),
+                                            nb::cast<bool>(get("use_position_toks", false))});
+    }
+    if constexpr (std::is_same_v<Tokenizer, MIDILike>)
+        return MIDILike(std::move(settings), read_midi_options(config));
+    if constexpr (std::is_same_v<Tokenizer, MMM>) {
+        if (settings.use_control_changes &&
+            PyErr_WarnEx(PyExc_UserWarning, "MMM disables unsupported control changes.", 1) < 0)
+            throw nb::python_error();
+        auto name = config.is_none()
+                        ? ""
+                        : nb::cast<std::string>(
+                              config.attr("additional_params").attr("get")("base_tokenizer", ""));
+        MMM::Options options{MMM::parse_base(name)};
+        if (options.base_tokenizer == MMM::Base::REMI)
+            options.remi = read_remi_options(config);
+        if (options.base_tokenizer == MMM::Base::MIDILike)
+            options.midi_like = read_midi_options(config);
+        return MMM(std::move(settings), options);
     }
     if constexpr (std::is_same_v<Tokenizer, Structured> ||
                   std::is_base_of_v<CompoundTokenizer, Tokenizer>) {
@@ -673,25 +732,145 @@ template <class Tokenizer> Tokenizer make_tokenizer(nb::object config, nb::objec
                                   .attr("get")("max_bar_embedding", options.max_bar_embedding));
         return Tokenizer(std::move(settings), options);
     }
-    return Tokenizer(std::move(settings));
+    if constexpr (!std::is_same_v<Tokenizer, MMM> && !std::is_same_v<Tokenizer, PerTok>)
+        return Tokenizer(std::move(settings));
 }
 
 /// Bind the shared Python constructor and equality checks for built-in tokenizers.
 template <class Tokenizer> void bind_tokenizer(nb::module_& m, const char* name, const char* doc) {
-    nb::class_<Tokenizer, MusicTokenizer, PyTokenizer<Tokenizer>>(m, name, doc)
-        .def(
-            "__init__",
-            [](Tokenizer* self, nb::object config, nb::object params) {
-                auto* tokenizer =
-                    new (self) PyTokenizer<Tokenizer>(make_tokenizer<Tokenizer>(config, params));
-                tokenizer->initialize();
+    nb::class_<Tokenizer, MusicTokenizer, PyTokenizer<Tokenizer>> cls(m, name, doc);
+    if constexpr (std::is_same_v<Tokenizer, PerTok>) {
+        auto offsets = [](const PerTok& self) {
+            return nb::module_::import_("numpy").attr("array")(self.microtiming_tick_values(),
+                                                               "int32");
+        };
+        auto shifts = [](const PerTok& self) {
+            return nb::module_::import_("numpy").attr("array")(self.timeshift_tick_values(),
+                                                               "int64");
+        };
+        cls.def_prop_ro("tpq", [](const PerTok& self) { return self.options().ticks_per_quarter; })
+            .def_prop_ro("use_microtiming",
+                         [](const PerTok& self) { return self.options().use_microtiming; })
+            .def_prop_ro("use_position_toks",
+                         [](const PerTok& self) { return self.options().use_position_toks; })
+            .def_prop_ro("max_mt_shift",
+                         [](const PerTok& self) {
+                             return self.options().max_microtiming_shift *
+                                    self.options().ticks_per_quarter;
+                         })
+            .def_prop_ro("min_timeshift", &PerTok::min_timeshift, docs::PerTok_min_timeshift)
+            .def_prop_ro(
+                "position_locations",
+                [](const PerTok& self) -> nb::object {
+                    if (!self.options().use_position_toks)
+                        return nb::none();
+                    return nb::cast(self.timeshift_tick_values());
+                },
+                nb::sig("def position_locations(self) -> list[int] | None"))
+            .def_prop_ro("microtiming_tick_values", offsets, docs::PerTok_microtiming_tick_values,
+                         nb::sig("def microtiming_tick_values(self) -> NDArray[int32]"))
+            .def_prop_ro("timeshift_tick_values", shifts, docs::PerTok_timeshift_tick_values,
+                         nb::sig("def timeshift_tick_values(self) -> NDArray[int64]"))
+            .def("create_microtiming_tick_values", offsets, docs::PerTok_microtiming_tick_values,
+                 nb::sig("def create_microtiming_tick_values(self) -> NDArray[int32]"))
+            .def("create_timeshift_tick_values", shifts, docs::PerTok_timeshift_tick_values,
+                 nb::sig("def create_timeshift_tick_values(self) -> NDArray[int64]"));
+    }
+    if constexpr (std::is_same_v<Tokenizer, BEAT> || std::is_same_v<Tokenizer, MMM>)
+        cls.def(
+            "_tokens_errors",
+            [](const Tokenizer& self, const std::vector<std::string>& labels) {
+                std::vector<TokenId> ids;
+                ids.reserve(labels.size());
+                for (const auto& label : labels)
+                    ids.push_back(self.token_to_id(label));
+                return self.count_errors(ids);
             },
-            "tokenizer_config"_a = nb::none(), "params"_a = nb::none(),
-            nb::sig("def __init__(self, tokenizer_config: TokenizerConfig | None = None, params: "
-                    "str | PathLike[str] | None = None) -> None"))
+            "tokens"_a,
+            std::is_same_v<Tokenizer, BEAT> ? docs::BEAT_count_errors : docs::MMM_count_errors);
+    if constexpr (std::is_same_v<Tokenizer, MMM>) {
+        cls.def_prop_ro(
+               "base_tokenizer",
+               [](const MMM& self) {
+                   // Give the snapshot its own Python hooks and keep the internal IDs immutable.
+                   auto snapshot = []<class Base>(const Base& base) {
+                       auto result = nb::inst_alloc(nb::type<Base>());
+                       new (nb::inst_ptr<void>(result)) PyTokenizer<Base>(base);
+                       nb::inst_mark_ready(result);
+                       return result;
+                   };
+                   const auto& base = self.base_tokenizer();
+                   if (auto remi = dynamic_cast<const REMI*>(&base))
+                       return snapshot(*remi);
+                   if (auto midi = dynamic_cast<const MIDILike*>(&base))
+                       return snapshot(*midi);
+                   return snapshot(dynamic_cast<const TSD&>(base));
+               },
+               docs::MMM_base_tokenizer, nb::sig("def base_tokenizer(self) -> MusicTokenizer"))
+            .def(
+                "split_tokseq_per_track",
+                [](const MMM& self, nb::object seq, bool keep) {
+                    auto input = read_streams(self, seq, true);
+                    auto parts = self.split_tokseq_per_track(input.at(0), keep);
+                    for (auto& part : parts)
+                        self.complete_sequence(part);
+                    return python_streams(parts, false);
+                },
+                "tokseq"_a, "keep_track_tokens"_a = false, docs::MMM_split_tokseq_per_track,
+                nb::sig("def split_tokseq_per_track(self, tokseq: TokSequence, keep_track_tokens: "
+                        "bool = False) -> list[TokSequence]"))
+            .def(
+                "encode",
+                [](const MMM& self, nb::handle score, bool apply, bool prepared, nb::object indexes,
+                   bool concatenate) {
+                    return encode(self, score, false, apply, prepared, indexes, concatenate);
+                },
+                "score"_a, "encode_ids"_a = true, "no_preprocess_score"_a = false,
+                "attribute_controls_indexes"_a = nb::none(), "concatenate_track_sequences"_a = true,
+                docs::MMM_encode_tracks,
+                nb::sig(
+                    "def encode(self, score: Score[Tick] | str | PathLike[str], encode_ids: bool = "
+                    "True, "
+                    "no_preprocess_score: bool = False, attribute_controls_indexes: Mapping[int, "
+                    "Mapping[int, Sequence[int] | bool]] | None = None, "
+                    "concatenate_track_sequences: "
+                    "bool = True) -> TokSequence | list[TokSequence]"))
+            .def(
+                "encode_ids",
+                [](const MMM& self, nb::handle score, bool apply, bool prepared, nb::object indexes,
+                   bool concatenate) {
+                    return encode(self, score, true, apply, prepared, indexes, concatenate);
+                },
+                "score"_a, "apply_model"_a = true, "no_preprocess_score"_a = false,
+                "attribute_controls_indexes"_a = nb::none(), "concatenate_track_sequences"_a = true,
+                docs::MusicTokenizer_encode_ids,
+                nb::sig(
+                    "def encode_ids(self, score: Score[Tick] | str | PathLike[str], apply_model: "
+                    "bool = True, "
+                    "no_preprocess_score: bool = False, attribute_controls_indexes: Mapping[int, "
+                    "Mapping[int, Sequence[int] | bool]] | None = None, "
+                    "concatenate_track_sequences: "
+                    "bool = True) -> NDArray[uint32] | list[NDArray[uint32]]"));
+    }
+    cls.def(
+           "__init__",
+           [](Tokenizer* self, nb::object config, nb::object params) {
+               auto* tokenizer =
+                   new (self) PyTokenizer<Tokenizer>(make_tokenizer<Tokenizer>(config, params));
+               tokenizer->initialize();
+           },
+           "tokenizer_config"_a = nb::none(), "params"_a = nb::none(),
+           nb::sig("def __init__(self, tokenizer_config: TokenizerConfig | None = None, params: "
+                   "str | PathLike[str] | None = None) -> None"))
         .def(
             "__eq__",
             [](const Tokenizer& a, const Tokenizer& b) {
+                if constexpr (std::is_same_v<Tokenizer, PerTok>)
+                    if (a.options() != b.options())
+                        return false;
+                if constexpr (std::is_same_v<Tokenizer, MMM>)
+                    if (config_object(a).attr("additional_params").not_equal(config_object(b).attr("additional_params")))
+                        return false;
                 if constexpr (std::is_same_v<Tokenizer, MIDILike>)
                     if (a.options().max_duration != b.options().max_duration)
                         return false;
@@ -717,6 +896,8 @@ NB_MODULE(_core, m) {
                                   nb::capsule(&batch.array.value, "arrow_array"));
         });
 
+    m.def("compute_ticks_per_beat", &compute_ticks_per_beat, "time_sig_denominator"_a,
+          "time_division"_a, "Return ticks per beat for a time signature denominator.");
     m.def("_merge_tracks", [](nb::object input, bool effects, bool by_program) {
         auto score = read_score(input);
         merge_tracks(score, effects, by_program);
@@ -765,8 +946,12 @@ NB_MODULE(_core, m) {
             scores.push_back(read_score(input));
         return python_score(merge_scores(std::move(scores), offsets));
     });
-    m.def("_split_ticks",
-          [](nb::object score) { return MusicTokenizer::split_ticks(read_score(score)); });
+    m.def(
+        "_split_ticks",
+        [](nb::object score, bool only_notes_onsets) {
+            return MusicTokenizer::split_ticks(read_score(score), only_notes_onsets);
+        },
+        "score"_a, "only_notes_onsets"_a = true);
     nb::class_<MusicTokenizer, PyTokenizer<REMI>>(m, "MusicTokenizer", docs::MusicTokenizer)
         .def(
             "__init__",
@@ -1017,11 +1202,12 @@ NB_MODULE(_core, m) {
                     "NDArray[uint32] | list[NDArray[uint32]] | list[list[int]]"))
         .def("decode", &decode, "tokens"_a, "programs"_a = nb::none(), "output_path"_a = nb::none(),
              docs::MusicTokenizer_decode,
-             nb::sig("def decode(self, tokens: TokSequence | Sequence[TokSequence] | Sequence[int] "
-                     "| Sequence[Sequence[int]] | Sequence[Sequence[Sequence[int]]] | "
-                     "NDArray[uint32] | Sequence[NDArray[uint32]], "
-                     "programs: Sequence[tuple[int, bool]] | None = None, output_path: str | "
-                     "PathLike[str] | None = None) -> Score[Tick]"))
+             nb::sig(
+                 "def decode(self, tokens: TokSequence | Sequence[TokSequence] | Sequence[str] "
+                 "| Sequence[int] | Sequence[Sequence[int]] | Sequence[Sequence[Sequence[int]]] | "
+                 "NDArray[uint32] | Sequence[NDArray[uint32]], "
+                 "programs: Sequence[tuple[int, bool]] | None = None, output_path: str | "
+                 "PathLike[str] | None = None) -> Score[Tick]"))
         .def(
             "tokens_errors",
             [](const MusicTokenizer& self, nb::object tokens) -> nb::object {
@@ -1029,6 +1215,8 @@ NB_MODULE(_core, m) {
                 nb::list errors;
                 for (auto& stream : streams)
                     errors.append(self.tokens_errors(stream));
+                if (nb::isinstance<nb::list>(tokens) && nb::len(tokens) && nb::hasattr(tokens[0], "ids"))
+                    return errors;
                 if (streams.size() == 1 &&
                     (self.one_token_stream() || nb::hasattr(tokens, "ids") ||
                      nb::isinstance<nb::str>(tokens[0]) || nb::isinstance<nb::int_>(tokens[0])))
@@ -1144,6 +1332,9 @@ NB_MODULE(_core, m) {
     bind_tokenizer<CPWord>(m, "CPWord", docs::CPWord);
     bind_tokenizer<Octuple>(m, "Octuple", docs::Octuple);
     bind_tokenizer<MuMIDI>(m, "MuMIDI", docs::MuMIDI);
+    bind_tokenizer<MMM>(m, "MMM", docs::MMM);
+    bind_tokenizer<BEAT>(m, "BEAT", docs::BEAT);
+    bind_tokenizer<PerTok>(m, "PerTok", docs::PerTok);
     bind_tokenizer<TSD>(m, "TSD", docs::TSD);
     bind_tokenizer<MIDILike>(m, "MIDILike", docs::MIDILike);
     bind_tokenizer<Structured>(m, "Structured", docs::Structured);

@@ -27,7 +27,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 COMPOUND = {"CPWord", "Octuple", "MuMIDI"}
-TOKENIZERS = COMPOUND | {"REMI", "TSD", "MIDILike", "Structured"}
+TOKENIZERS = COMPOUND | {
+    "BEAT",
+    "MMM",
+    "REMI",
+    "TSD",
+    "MIDILike",
+    "PerTok",
+    "Structured",
+}
 NATIVE = hasattr(Score, "read_midi")
 
 

@@ -24,9 +24,13 @@ void check(char* error) {
 }
 #endif
 
+} // namespace
+
 // The Rust bridge treats UINT32_MAX as a word boundary, never a vocabulary ID.
-void append_words(std::vector<TokenId>& ids, const TokSequence& seq, std::string_view split,
-                  std::size_t base_size, const Events& timed, const std::vector<int>& ticks) {
+void MusicTokenizer::append_words(std::vector<TokenId>& ids, const TokSequence& seq,
+                                  const Events& timed, const std::vector<int>& ticks) const {
+    const auto* mmm = dynamic_cast<const MMM*>(this);
+    const auto base_size = vocab().size();
     if (seq.are_ids_encoded)
         throw std::invalid_argument("Expected base IDs");
     std::size_t next = 1;
@@ -35,7 +39,12 @@ void append_words(std::vector<TokenId>& ids, const TokSequence& seq, std::string
     for (std::size_t i = 0; i < seq.ids.size(); ++i) {
         if (seq.ids[i] >= base_size)
             throw std::out_of_range("Unknown base ID");
-        if (split != "no" && next < ticks.size()) {
+        // Each MMM track starts its own timeline, including in an already joined sequence.
+        if (mmm && i && seq.ids[i] == mmm->start_id) {
+            ids.push_back(UINT32_MAX);
+            next = 1;
+        }
+        if (settings.encode_ids_split != "no" && next < ticks.size()) {
             const int time = !timed.empty()                        ? timed[i].time
                              : seq.events.size() == seq.ids.size() ? seq.events[i].time
                                                                    : -1;
@@ -48,7 +57,7 @@ void append_words(std::vector<TokenId>& ids, const TokSequence& seq, std::string
         ids.push_back(seq.ids[i]);
     }
 }
-} // namespace
+
 void MusicTokenizer::open_model(const std::string& source, std::size_t size,
                                 const std::vector<TokenId>& ids, TrainingOptions options) {
 #ifdef MIDITOK_WITH_MODELS
@@ -98,7 +107,7 @@ void MusicTokenizer::train(std::size_t size, const std::string& model,
         throw std::invalid_argument("Training vocabulary must exceed the base vocabulary");
     std::vector<TokenId> ids;
     for (const auto& seq : samples)
-        append_words(ids, seq, settings.encode_ids_split, vocab().size(), {},
+        append_words(ids, seq, {},
                      settings.encode_ids_split == "bar" ? seq.ticks_bars : seq.ticks_beats);
     open_model(model, size, ids, options);
 }
@@ -112,7 +121,7 @@ void MusicTokenizer::train(std::size_t size, const std::string& model,
     std::vector<TokenId> ids;
     for (const auto& file : files)
         for (auto& seq : encode(file, false))
-            append_words(ids, seq, settings.encode_ids_split, vocab().size(), {},
+            append_words(ids, seq, {},
                          settings.encode_ids_split == "bar" ? seq.ticks_bars : seq.ticks_beats);
     open_model(model, size, ids, options);
 }
@@ -126,7 +135,7 @@ void MusicTokenizer::compress(TokSequence& stream, const Events& timed,
         return;
 #ifdef MIDITOK_WITH_MODELS
     std::vector<TokenId> words;
-    append_words(words, stream, settings.encode_ids_split, vocab().size(), timed, ticks);
+    append_words(words, stream, timed, ticks);
     if (!words.empty()) {
         std::size_t size = 0;
         std::vector<TokenId> output(words.size());

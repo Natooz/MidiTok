@@ -60,6 +60,42 @@ Structured emits one time shift per note, including `TimeShift_0.0.1` for a
 simultaneous attack. A pause longer than the largest shift is clipped to that
 shift. An empty score in per-track mode yields one empty sequence.
 
+### PerTok microtiming
+
+PerTok resamples scores to `ticks_per_quarter`. The two grids below allow both
+straight and triplet subdivisions. At 120 ticks per quarter note, a note at
+tick 34 uses a 30-tick shift and a `MicroTiming_4` token after its pitch.
+The next shift starts at tick 30. A note at tick 473 can follow the bar
+boundary at tick 480 with `MicroTiming_-7`.
+
+```cpp
+miditok::TokenizerConfig config;
+config.beat_res = {{{0, 4}, 4}, {{0, 2}, 3}};
+miditok::PerTok tokenizer(config, {.ticks_per_quarter = 120,
+                                  .use_microtiming = true,
+                                  .max_microtiming_shift = 0.125,
+                                  .num_microtiming_bins = 30});
+```
+
+```python
+tokenizer = miditok.PerTok(
+    miditok.TokenizerConfig(
+        beat_res={(0, 4): 4, (0, 2): 3},
+        ticks_per_quarter=120,
+        use_microtiming=True,
+        max_microtiming_shift=0.125,
+        num_microtiming_bins=30,
+    )
+)
+```
+
+In C++, `Resolution` is an ordered vector of range and resolution pairs.
+Declaration order determines vocabulary order and breaks duration ties.
+Set `use_position_toks` to use absolute tick positions within each bar.
+`max_microtiming_shift` is a fraction of a quarter note. The example uses
+30 intervals with 31 possible offsets from −15 to +15 ticks. Both APIs
+expose the bins through `microtiming_tick_values` and `timeshift_tick_values`.
+
 ### Return shapes
 
 `encode` always returns `std::vector<TokSequence>` in C++. A stream can contain
@@ -74,9 +110,33 @@ return shapes even when a per-track result happens to contain one stream.
 | CPWord, two tracks kept separate | Two sequences | List of two | `[[id, …], …]` |
 | Octuple or MuMIDI, combined | One sequence | `TokSequence` | `[[id, …], …]` |
 
-Use the effective output mode to unwrap Python results. MMM, for example,
-processes tracks individually and joins them by default. With
-`concatenate_track_sequences=False`, it returns a list in Python.
+### MMM tracks
+
+Choose REMI, TSD or MIDILike as the base. MMM keeps tracks with the same
+program separate and restarts timing and learned-token boundaries for each
+track. Decoding takes global metadata from the first track.
+
+```cpp
+miditok::MMM mmm(config, {.base_tokenizer = miditok::MMM::Base::REMI,
+                          .remi = {.max_bar_embedding = 64}});
+auto joined = mmm.encode(score);
+auto tracks = mmm.encode_tracks(score);
+auto stripped = mmm.split_tokseq_per_track(joined.at(0));
+```
+
+```python
+mmm = miditok.MMM(miditok.TokenizerConfig(base_tokenizer="REMI", max_bar_embedding=64))
+joined = mmm.encode(score)
+tracks = mmm.encode(score, concatenate_track_sequences=False)
+arrays = mmm.encode_ids(score, concatenate_track_sequences=False)
+assert mmm.split_tokseq_per_track(joined, keep_track_tokens=True) == tracks
+```
+
+Each track starts with `Track_Start` and ends with `Track_End`.
+`split_tokseq_per_track` expands learned IDs and removes both markers by
+default. C++ exposes the base through a const reference. Python's
+`mmm.base_tokenizer` returns an independent snapshot. Call `mmm.add_to_vocab`
+to update MMM and its internal base together.
 
 ## Full sequences and IDs
 

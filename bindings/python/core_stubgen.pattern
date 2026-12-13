@@ -1,7 +1,7 @@
 ^miditok\._core\.__prefix__$:
     \from collections.abc import Mapping, Sequence
     \from os import PathLike
-    \from numpy import uint32
+    \from numpy import int32, int64, uint32
     \from numpy.typing import NDArray
     \from symusic import Score, Tick
     \from .sequence import TokSequence, Event
@@ -12,6 +12,6 @@
     def _create_base_vocabulary(self) -> list[list[str]]: ...
     def _add_time_events(self, events: list[Event], tpq: int) -> list[list[Event]]: ...
 
-^miditok\._core\.(REMI|TSD|MIDILike|Structured)\.__suffix__$:
+^miditok\._core\.(MMM|BEAT|REMI|TSD|MIDILike|PerTok|Structured)\.__suffix__$:
     def _create_base_vocabulary(self) -> list[str]: ...
     def _add_time_events(self, events: list[Event], tpq: int) -> list[Event]: ...

@@ -135,10 +135,7 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
             last_end = std::max(last_end, time + length);
         }
     }
-    if (score.time_signatures.empty() || score.time_signatures.front().time != 0)
-        score.time_signatures.emplace(score.time_signatures.begin(), 0, 4, 4);
-    if (score.tempos.empty() || score.tempos.front().time != 0)
-        score.tempos.insert(score.tempos.begin(), Tempo::from_qpm(0, default_tempo));
+    add_default_metadata(score, default_tempo);
     return score;
 }
 

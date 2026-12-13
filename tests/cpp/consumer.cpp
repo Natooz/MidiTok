@@ -73,6 +73,36 @@ int main(int argc, char** argv) {
             if (streams[i].ids != sequences.at(i).ids)
                 throw std::runtime_error("Stream IDs");
     }
+    miditok::MMM mmm(config, {.base_tokenizer = miditok::MMM::Base::TSD});
+    const auto joined = mmm.encode_ids(score);
+    const auto tracks = mmm.encode_tracks(score);
+    const auto split = mmm.split_tokseq_per_track(joined.at(0), true);
+    if (joined.size() != 1 || tracks.size() != 2 || split.size() != 2 ||
+        tracks[0].ids != split[0].ids || tracks[1].ids != split[1].ids ||
+        tracks[0].tokens.front() != "Track_Start" || tracks[1].tokens.back() != "Track_End" ||
+        mmm.decode(joined).tracks.size() != 2)
+        throw std::runtime_error("MMM track boundaries");
+
+    miditok::Score performance(120);
+    auto& played = performance.tracks.emplace_back("Piano").notes;
+    played.emplace_back(34, 40, 60, 64);
+    played.emplace_back(473, 40, 61, 64);
+    auto grids = config;
+    grids.beat_res = {{{0, 4}, 4}, {{0, 2}, 3}};
+    grids.use_velocities = grids.use_programs = false;
+    miditok::PerTok pertok(grids, {.ticks_per_quarter = 120,
+                                   .use_microtiming = true,
+                                   .max_microtiming_shift = 0.125,
+                                   .num_microtiming_bins = 30});
+    const auto performance_tokens = pertok.encode(performance).at(0);
+    const std::vector<std::string> expected_performance{
+        "TimeShift_0.30.120", "Pitch_60", "MicroTiming_4", "Duration_0.40.120",
+        "Bar_None", "Pitch_61", "MicroTiming_-7", "Duration_0.40.120"};
+    const auto decoded_performance = pertok.decode(pertok.encode_ids(performance));
+    if (performance_tokens.tokens != expected_performance || decoded_performance.tpq() != 120 ||
+        decoded_performance.tracks.at(0).notes.at(1).time != 473)
+        throw std::runtime_error("PerTok signed offsets");
+
     miditok::REMI defaults;
     const auto real = defaults.encode_ids(argv[1]);
     if (real.size() != 1 || real[0].ids.size() != 6036 ||
@@ -103,13 +133,14 @@ int main(int argc, char** argv) {
     miditok::TSD tsd;
     miditok::MIDILike midi({}, {.max_duration = std::array{1, 0, 8}});
     miditok::Structured structured;
-    for (const miditok::MusicTokenizer* relative :
-         std::array<const miditok::MusicTokenizer*, 3>{&tsd, &midi, &structured}) {
-        const auto sequences = relative->encode(triad);
-        if (relative->encode_ids(triad).at(0).ids != sequences.at(0).ids ||
-            relative->tokens_errors(sequences.at(0)) != 0 ||
-            relative->decode(sequences).note_count() != 4)
-            throw std::runtime_error("Time shifts");
+    miditok::BEAT beat;
+    for (const miditok::MusicTokenizer* flat :
+         std::array<const miditok::MusicTokenizer*, 4>{&tsd, &midi, &structured, &beat}) {
+        const auto sequences = flat->encode(triad);
+        if (flat->encode_ids(triad).at(0).ids != sequences.at(0).ids ||
+            flat->tokens_errors(sequences.at(0)) != 0 ||
+            flat->decode(sequences).note_count() != 4)
+            throw std::runtime_error("Flat tokenization");
     }
     midi.save("midi_like.json");
     if (miditok::MIDILike::load("midi_like.json").options().max_duration !=

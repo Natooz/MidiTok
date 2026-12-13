@@ -6,6 +6,8 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 from ._core import (
+    BEAT,
+    MMM,
     REMI,
     TSD,
     CPWord,
@@ -13,6 +15,7 @@ from ._core import (
     MuMIDI,
     MusicTokenizer,
     Octuple,
+    PerTok,
     Structured,
 )
 from .classes import TokenizerConfig
@@ -26,6 +29,8 @@ if TYPE_CHECKING:
     from . import utils
 
 __all__ = [
+    "BEAT",
+    "MMM",
     "REMI",
     "TSD",
     "CPWord",
@@ -34,6 +39,7 @@ __all__ = [
     "MuMIDI",
     "MusicTokenizer",
     "Octuple",
+    "PerTok",
     "Structured",
     "TokSequence",
     "TokTrainingIterator",

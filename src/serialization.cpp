@@ -72,8 +72,8 @@ TokenizerConfig TokenizerConfig::from_json(const std::string& data) {
             auto split = range.find('_');
             if (split == std::string::npos)
                 throw std::invalid_argument("Invalid beat range");
-            result[{std::stoi(range.substr(0, split)), std::stoi(range.substr(split + 1))}] =
-                res.get<int>();
+            result.emplace_back(Range{std::stoi(range.substr(0, split)),
+                                      std::stoi(range.substr(split + 1))}, res.get<int>());
         }
         return result;
     };
@@ -87,9 +87,14 @@ TokenizerConfig TokenizerConfig::from_json(const std::string& data) {
         config.chord_maps.emplace_back(name, notes.get<std::vector<int>>());
     return config;
 }
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(PerTok::Options, ticks_per_quarter, use_microtiming,
+                                   max_microtiming_shift, num_microtiming_bins, use_position_toks)
+
 void MusicTokenizer::save(const std::filesystem::path& path) const {
     Json options = Json::object();
-    if (auto remi = dynamic_cast<const REMI*>(this)) {
+    const auto* mmm = dynamic_cast<const MMM*>(this);
+    const auto* tokenizer = mmm ? &mmm->base_tokenizer() : this;
+    if (auto remi = dynamic_cast<const REMI*>(tokenizer)) {
         const auto& bar_options = remi->options();
         options = {{"max_bar_embedding", bar_options.max_bar_embedding
                                              ? Json(*bar_options.max_bar_embedding)
@@ -97,8 +102,12 @@ void MusicTokenizer::save(const std::filesystem::path& path) const {
                    {"use_bar_end_tokens", bar_options.use_bar_end_tokens},
                    {"add_trailing_bars", bar_options.add_trailing_bars}};
     }
-    if (auto midi = dynamic_cast<const MIDILike*>(this); midi && midi->options().max_duration)
+    if (auto midi = dynamic_cast<const MIDILike*>(tokenizer); midi && midi->options().max_duration)
         options["max_duration"] = *midi->options().max_duration;
+    if (mmm)
+        options["base_tokenizer"] = mmm->base_name();
+    if (auto performance = dynamic_cast<const PerTok*>(this))
+        options = performance->options();
     Json ordered;
     if (fields.empty())
         ordered = labels;
@@ -121,15 +130,55 @@ void MusicTokenizer::save(const std::filesystem::path& path) const {
            {"vocabulary", std::move(ordered)},
            {"model", model_json.empty() ? Json(nullptr) : Json::parse(model_json)}});
 }
+namespace {
+REMI::Options remi_options(const Json& options) {
+    REMI::Options result;
+    if (!options.at("max_bar_embedding").is_null())
+        result.max_bar_embedding = options.at("max_bar_embedding").get<int>();
+    result.use_bar_end_tokens = options.at("use_bar_end_tokens").get<bool>();
+    result.add_trailing_bars = options.at("add_trailing_bars").get<bool>();
+    return result;
+}
+
+MIDILike::Options midi_options_from_json(const Json& options) {
+    MIDILike::Options result;
+    if (options.contains("max_duration"))
+        result.max_duration = options.at("max_duration").get<std::array<int, 3>>();
+    return result;
+}
+} // namespace
+
+PerTok PerTok::load(const std::filesystem::path& path) {
+    auto data = read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "PerTok");
+    PerTok result(TokenizerConfig::from_json(data.at("config").dump()),
+                  data.at("options").get<Options>());
+    result.restore(data.at("vocabulary"), data.at("model").dump());
+    return result;
+}
+
+MMM MMM::load(const std::filesystem::path& path) {
+    auto data = read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "MMM");
+    const auto& options = data.at("options");
+    Options settings{parse_base(options.at("base_tokenizer").get<std::string>())};
+    if (settings.base_tokenizer == Base::REMI)
+        settings.remi = remi_options(options);
+    if (settings.base_tokenizer == Base::MIDILike)
+        settings.midi_like = midi_options_from_json(options);
+    MMM result(TokenizerConfig::from_json(data.at("config").dump()), settings);
+    result.restore(data.at("vocabulary"), data.at("model").dump());
+    return result;
+}
+
 REMI REMI::load(const std::filesystem::path& path) {
     auto data = read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "REMI");
-    const auto& options = data.at("options");
-    REMI result(TokenizerConfig::from_json(data.at("config").dump()),
-                {options.at("max_bar_embedding").is_null()
-                     ? std::nullopt
-                     : std::make_optional(options.at("max_bar_embedding").get<int>()),
-                 options.at("use_bar_end_tokens").get<bool>(),
-                 options.at("add_trailing_bars").get<bool>()});
+    REMI result(TokenizerConfig::from_json(data.at("config").dump()), remi_options(data.at("options")));
+    result.restore(data.at("vocabulary"), data.at("model").dump());
+    return result;
+}
+
+BEAT BEAT::load(const std::filesystem::path& path) {
+    auto data = read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "BEAT");
+    BEAT result(TokenizerConfig::from_json(data.at("config").dump()));
     result.restore(data.at("vocabulary"), data.at("model").dump());
     return result;
 }
@@ -144,10 +193,8 @@ TSD TSD::load(const std::filesystem::path& path) {
 MIDILike MIDILike::load(const std::filesystem::path& path) {
     auto data =
         read(std::filesystem::is_directory(path) ? path / "tokenizer.json" : path, "MIDILike");
-    Options options;
-    if (data.at("options").contains("max_duration"))
-        options.max_duration = data.at("options").at("max_duration").get<std::array<int, 3>>();
-    MIDILike result(TokenizerConfig::from_json(data.at("config").dump()), options);
+    MIDILike result(TokenizerConfig::from_json(data.at("config").dump()),
+                    midi_options_from_json(data.at("options")));
     result.restore(data.at("vocabulary"), data.at("model").dump());
     return result;
 }

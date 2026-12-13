@@ -590,7 +590,7 @@ def test_beat_tokenizer_patterns(
     assert tokenizer.config.use_programs
     assert tokenizer.config.one_token_stream_for_programs
     assert tokenizer.one_token_stream
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.tracks.append(
         Track(
             notes=[
@@ -658,7 +658,7 @@ def test_beat_multitrack_and_meters(tmp_path: Path) -> None:
         num_velocities=127,
     )
     tokenizer = miditok.BEAT(config)
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.time_signatures = [
         TimeSignature(0, 3, 8),
         TimeSignature(1440, 6, 8),
@@ -685,10 +685,10 @@ def test_beat_multitrack_and_meters(tmp_path: Path) -> None:
     )
     assert not has_errors
     guitar = next(track for track in decoded.tracks if track.program == 24)
-    assert guitar.notes[0].duration == 10 * decoded.ticks_per_quarter
+    assert guitar.notes[0].duration == 10 * decoded.tpq
     assert [tempo.time for tempo in expected.tempos] == [
         0,
-        6 * expected.ticks_per_quarter // 4,
+        6 * expected.tpq // 4,
     ]
     tokenizer.save(tmp_path)
     restored = miditok.BEAT(params=tmp_path / DEFAULT_TOKENIZER_FILE_NAME)
@@ -699,7 +699,7 @@ def test_beat_multitrack_and_meters(tmp_path: Path) -> None:
 def test_beat_overlaps_and_long_sustain(use_velocities: bool) -> None:
     """Truncate overlapping pitches and sustain beyond duration-vocabulary limits."""
     tokenizer = miditok.BEAT(miditok.TokenizerConfig(use_velocities=use_velocities))
-    score = Score(4)
+    score = Score(tpq=4) if NATIVE else Score(4)
     score.tracks.append(
         Track(
             notes=[
@@ -722,7 +722,7 @@ def test_beat_empty_score() -> None:
     tokenizer = miditok.BEAT(
         miditok.TokenizerConfig(use_tempos=True, use_time_signatures=True)
     )
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     tokens = tokenizer(score)
     assert tokens.tokens[-2:] == ["Beat_None", "Rest_None"]
     assert not tokenizer(tokens).tracks
@@ -731,7 +731,7 @@ def test_beat_empty_score() -> None:
 def test_beat_grid_splitting() -> None:
     """Split sustain-only passages into six eighth-note beats per 6/8 bar."""
     tokenizer = miditok.BEAT(miditok.TokenizerConfig(use_time_signatures=True))
-    score = Score(4)
+    score = Score(tpq=4) if NATIVE else Score(4)
     score.time_signatures = [TimeSignature(0, 6, 8)]
     score.tracks = [Track(notes=[Note(0, 36, 60, 80)])]
     sequence = tokenizer(score)
@@ -747,7 +747,7 @@ def test_beat_grid_splitting() -> None:
 def test_beat_default_single_stream() -> None:
     """Encode program tokens in a single stream with the default configuration."""
     tokenizer = miditok.BEAT()
-    score = Score(4)
+    score = Score(tpq=4) if NATIVE else Score(4)
     score.tracks = [
         Track(program=40, notes=[Note(0, 4, 72, 90)]),
         Track(program=0, notes=[Note(0, 4, 60, 90)]),
@@ -781,7 +781,7 @@ def test_beat_same_program_tracks(
             use_time_signatures=True,
         )
     )
-    score = Score(time_signature[1])
+    score = Score(tpq=time_signature[1]) if NATIVE else Score(time_signature[1])
     score.time_signatures = [TimeSignature(0, *time_signature)]
     score.tracks = [
         # The first track starts after the second, then falls silent and returns.
@@ -805,7 +805,7 @@ def test_beat_same_program_tracks(
     assert all(beat.tokens.count(program_token) == 3 for beat in beats)
     # Beat six is silent for all three tracks; their slots must still be present.
     assert beats[5].tokens == ["Beat_None", *([program_token, "Rest_None"] * 3)]
-    decoded = tokenizer(tokens).resample(score.ticks_per_quarter)
+    decoded = tokenizer(tokens).resample(score.tpq)
     expected_tracks = sorted(
         preprocessed.tracks, key=lambda track: 128 if track.is_drum else track.program
     )
@@ -835,16 +835,16 @@ def test_beat_key_signatures(use_tempos: bool, tmp_path: Path) -> None:
             use_tempos=use_tempos,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.time_signatures = [TimeSignature(0, 4, 4), TimeSignature(1920, 3, 4)]
     score.tempos = [Tempo(0, 120), Tempo(240, 90)]
     score.key_signatures = [
-        KeySignature(0, -1, 0),
-        KeySignature(240, 1, 0),
-        KeySignature(480, 2, 1),
-        KeySignature(1920, -3, 0),
-        KeySignature(2400, 4, 1),
-        KeySignature(4560, 5, 0),
+        KeySignature(0, -1, False),  # noqa: FBT003
+        KeySignature(240, 1, False),  # noqa: FBT003
+        KeySignature(480, 2, True),  # noqa: FBT003
+        KeySignature(1920, -3, False),  # noqa: FBT003
+        KeySignature(2400, 4, True),  # noqa: FBT003
+        KeySignature(4560, 5, False),  # noqa: FBT003
     ]
     score.tracks = [
         Track(program=0, notes=[Note(0, 2400, 60, 80)]),
@@ -852,10 +852,10 @@ def test_beat_key_signatures(use_tempos: bool, tmp_path: Path) -> None:
     ]
     original = score.copy()
     expected_keys = [
-        KeySignature(0, -1, 0),
-        KeySignature(1920, -3, 0),
-        KeySignature(3360, 4, 1),
-        KeySignature(4800, 5, 0),
+        KeySignature(0, -1, False),  # noqa: FBT003
+        KeySignature(1920, -3, False),  # noqa: FBT003
+        KeySignature(3360, 4, True),  # noqa: FBT003
+        KeySignature(4800, 5, False),  # noqa: FBT003
     ]
     preprocessed = tokenizer.preprocess_score(score)
     assert score == original
@@ -891,7 +891,7 @@ def test_beat_meter_resolution(
             num_velocities=127,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.time_signatures = [TimeSignature(0, *time_signature)]
     assert tokenizer.config.use_time_signatures
     numerator, denominator = time_signature
@@ -905,7 +905,7 @@ def test_beat_meter_resolution(
         )
     ]
     preprocessed = tokenizer.preprocess_score(score)
-    assert preprocessed.ticks_per_quarter == denominator
+    assert preprocessed.tpq == denominator
     tokens = tokenizer(score)
     assert tokens.tokens.count("Beat_None") == numerator
     assert "Pattern_51" in tokens.tokens
@@ -940,7 +940,7 @@ def test_beat_sustain_across_denominator_changes(
             num_velocities=127,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.time_signatures = [TimeSignature(*time_sig) for time_sig in time_signatures]
     score.tracks = [Track(notes=[Note(*note) for note in notes])]
     preprocessed = tokenizer.preprocess_score(score)
@@ -963,12 +963,12 @@ def test_beat_key_signature_before_final_meter_change() -> None:
             use_time_signatures=True,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480) if NATIVE else Score(480)
     score.time_signatures = [TimeSignature(0, 4, 4), TimeSignature(1920, 3, 4)]
-    score.key_signatures = [KeySignature(1440, 2, 1)]
+    score.key_signatures = [KeySignature(1440, 2, True)]  # noqa: FBT003
     score.tracks = [Track(notes=[Note(0, 480, 60, 80)])]
     decoded = tokenizer(tokenizer(score)).resample(480)
     assert list(decoded.key_signatures) == [
-        KeySignature(0, 0, 0),
-        KeySignature(1920, 2, 1),
+        KeySignature(0, 0, False),  # noqa: FBT003
+        KeySignature(1920, 2, True),  # noqa: FBT003
     ]

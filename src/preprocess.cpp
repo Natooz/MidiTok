@@ -32,19 +32,28 @@ void MusicTokenizer::adjust_time_to_tpb(std::span<int> times, const std::vector<
 
 Score MusicTokenizer::preprocess_score(const Score& input) const {
     const auto& c = settings;
+    const bool patterns = dynamic_cast<const BEAT*>(this) != nullptr;
+    const auto* performance = dynamic_cast<const PerTok*>(this);
     auto changes = input.time_signatures;
     std::erase_if(changes, [&](const auto& ts) {
         return !meter_ids.contains({ts.numerator, ts.denominator});
     });
     sort_time(changes);
-    if (changes.empty() || changes.front().time != 0)
+    if (!performance && (changes.empty() || changes.front().time != 0))
         changes.emplace(changes.begin(), 0, 4, 4);
-    int max_den = 4;
+    int max_den = patterns ? changes.front().denominator : 4;
     for (const auto& ts : changes)
         max_den = std::max(max_den, int(ts.denominator));
-    Score score(positions_per_beat * max_den / 4);
+    Score score(performance ? performance->options().ticks_per_quarter
+                            : positions_per_beat * max_den / 4);
+    if (performance && max_den > score.tpq() * 4)
+        throw std::invalid_argument("PerTok needs at least one tick per beat");
+    const double ratio = double(score.tpq()) / input.tpq();
     // REMI rounds durations independently from onsets, unlike Score::resample.
     auto rescale = [&](int value) {
+        // PerTok used Symusic's floating-point scale before rounding half ticks.
+        if (performance)
+            return tick(std::llround(value * ratio));
         return tick((std::int64_t(value) * score.tpq() + input.tpq() / 2) / input.tpq());
     };
     // Delay mid-bar changes to the next bar. The final change at a tick wins.
@@ -66,21 +75,37 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
         }
         meters.push_back(ts);
     }
-    auto step_at = [&](int t) { return beat(score, t) / positions_per_beat; };
+    const bool mixed_meters = std::any_of(meters.begin(), meters.end(), [&](const auto& ts) {
+        return ts.denominator != meters.front().denominator;
+    });
+    auto step_at = [&](int t) {
+        if (performance && !mixed_meters)
+            return 1;
+        return std::max(1, beat(score, t) / positions_per_beat);
+    };
     auto quantize = [&](int value) {
         const auto& ts = meter_at(score, value);
-        return grid_tick(value, ts.time, max_den / ts.denominator);
+        return grid_tick(value, ts.time, performance ? step_at(value) : max_den / ts.denominator);
     };
     auto length = [&](int time, int ticks) {
         int step = step_at(time);
         return durations[nearest(durations, ticks, step)] * step;
+    };
+    auto global_time = [&](int time) {
+        time = rescale(time);
+        if (!patterns)
+            return quantize(time);
+        // BEAT places metadata at the next bar, including beyond the last note.
+        const auto& ts = meter_at(score, time);
+        const auto length = std::int64_t(beat(score, time)) * ts.numerator;
+        return tick(ts.time + (time - ts.time + length - 1) / length * length);
     };
     // Quantize global metadata before coalescing changes at identical ticks.
     if (c.use_tempos) {
         auto tempos_in = input.tempos;
         sort_time(tempos_in);
         for (auto event : tempos_in) {
-            event.time = quantize(rescale(event.time));
+            event.time = global_time(event.time);
             event.mspq = *std::min_element(tempo_mspq.begin(), tempo_mspq.end(), [&](int a, int b) {
                 return std::abs(a - event.mspq) < std::abs(b - event.mspq);
             });
@@ -101,7 +126,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
         auto keys = input.key_signatures;
         sort_time(keys);
         for (auto event : keys) {
-            event.time = quantize(rescale(event.time));
+            event.time = global_time(event.time);
             if (!score.key_signatures.empty() && score.key_signatures.back().time == event.time)
                 score.key_signatures.pop_back();
             score.key_signatures.push_back(event);
@@ -110,6 +135,20 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             score.key_signatures.emplace(score.key_signatures.begin(), 0, 0, false);
     }
 
+    // BEAT emits rests through the end of the score. Unencoded messages can
+    // extend that timeline past the last note, including a final pedal release.
+    auto rescale_events = [&](auto& dest, const auto& source) {
+        dest = source;
+        for (auto& event : dest)
+            event.time = rescale(event.time);
+    };
+    if (patterns) {
+        rescale_events(score.markers, input.markers);
+        if (!c.use_tempos)
+            rescale_events(score.tempos, input.tempos);
+        if (!c.use_key_signatures)
+            rescale_events(score.key_signatures, input.key_signatures);
+    }
     std::map<int, std::size_t> merged;
     std::set<int> merged_programs;
     for (const auto& source : input.tracks) {
@@ -118,7 +157,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             std::find(c.programs.begin(), c.programs.end(), program) == c.programs.end())
             continue;
         auto index = score.tracks.size();
-        if (one_token_stream())
+        if (combine_tracks() && !patterns)
             index = merged.try_emplace(program, index).first->second;
         if (index == score.tracks.size())
             score.tracks.emplace_back(source.name, source.program, source.is_drum);
@@ -134,6 +173,14 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             note.time = rescale(note.time);
             note.duration = std::max(1, rescale(note.duration));
             track.notes.push_back(note);
+        }
+        if (patterns) {
+            if (!track.notes.empty()) {
+                rescale_events(track.controls, source.controls);
+                rescale_events(track.pitch_bends, source.pitch_bends);
+                rescale_events(track.lyrics, source.lyrics);
+            }
+            continue;
         }
         if (c.use_pitch_bends)
             for (auto pb : source.pitch_bends) {
@@ -192,9 +239,9 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             sort_time(notes);
         for (auto& note : notes) {
             const int onset = quantize(note.time);
-            if (has_duration[program + 1]) {
+            if (!performance && has_duration[program + 1]) {
                 // NoteOff lives on the grid at the release, which can be in a later meter.
-                if (note_on_off) {
+                if (note_on_off || patterns) {
                     const auto end = quantize(note.end());
                     note.duration = end > onset ? end - onset : step_at(onset);
                 } else
@@ -210,6 +257,14 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
                        std::tie(b.time, b.pitch, b.duration, b.velocity);
             });
             remove_duplicated_notes(track);
+        }
+        if (patterns) {
+            // A pitch can have only one state per step. Keep the longest simultaneous note.
+            std::stable_sort(notes.begin(), notes.end(), [](const auto& a, const auto& b) {
+                return std::tie(a.time, a.pitch, a.duration) < std::tie(b.time, b.pitch, b.duration);
+            });
+            fix_offsets_overlapping_notes(track);
+            std::erase_if(notes, [](const auto& note) { return note.duration <= 0; });
         }
         auto& bends_out = track.pitch_bends;
         sort_time(bends_out);
@@ -240,7 +295,7 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
                 }
             std::erase_if(track.controls, [](auto cc) { return cc.number == 64; });
             for (auto [on, off] : spans) {
-                if (c.sustain_pedal_duration)
+                if (!performance && c.sustain_pedal_duration)
                     off = tick(std::int64_t(on) + length(on, off - on));
                 track.controls.emplace_back(on, 64, 127);
                 track.controls.emplace_back(off, 64, 0);

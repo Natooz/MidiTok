@@ -1,4 +1,5 @@
 #include <deque>
+#include <tuple>
 #include <miditok/miditok.h>
 
 namespace miditok {
@@ -72,7 +73,7 @@ Graph MusicTokenizer::create_token_types_graph() const {
             if (note_on_off)
                 next.insert({"NoteOff", "DrumOff"});
             next.insert({"PitchBend", "ControlChange", "Chord", "KeySig"});
-            if (!one_token_stream() && c.program_changes)
+            if (!combine_tracks() && c.program_changes)
                 next.insert({"Bar", "Rest"});
             if (relative && c.program_changes)
                 next.insert(following.begin(), following.end());
@@ -93,35 +94,49 @@ Graph MusicTokenizer::create_token_types_graph() const {
         }
         std::erase_if(next, [&](auto& value) { return !types.contains(value); });
     }
-    for (const auto& special : c.special_tokens) {
-        auto name = special.substr(0, special.find('_'));
-        result[name] = types;
-        for (auto& [type, next] : result)
-            next.insert(name);
-    }
-    if (types.contains("EOS"))
-        result["EOS"].clear();
-    for (auto& [type, next] : result)
-        next.erase("BOS");
+    add_special_transitions(result);
     return result;
 }
 
+void MusicTokenizer::add_special_transitions(Graph& result) const {
+    for (const auto& special : settings.special_tokens) {
+        auto name = special.substr(0, special.find('_'));
+        for (const auto& [type, ids] : type_ids)
+            result[name].insert(type);
+        for (auto& [type, next] : result)
+            next.insert(name);
+    }
+    if (result.contains("EOS"))
+        result["EOS"].clear();
+    for (auto& [type, next] : result)
+        next.erase("BOS");
+}
+
 double MusicTokenizer::tokens_errors(const TokSequence& input) const {
+    if (!input.are_ids_encoded && !input.ids.empty())
+        return double(count_errors(input.ids)) / input.ids.size();
     auto stream = input;
     complete_sequence(stream);
     if (stream.ids.empty())
         return 0;
+    return double(count_errors(stream.ids)) /
+           (input.ids.empty() ? stream.ids.size() : input.ids.size());
+}
+
+std::size_t MusicTokenizer::count_errors(std::span<const TokenId> ids) const {
     std::size_t errors = 0;
     int position = -1, program = 0;
     std::string previous;
-    std::set<std::pair<int, int>> pitches;
+    std::set<std::tuple<int, int, int>> pitches;
     std::map<int, int> onset, last;
     std::map<std::pair<int, int>, std::deque<std::int64_t>> active;
     std::int64_t time = 0;
     int step = division / positions_per_beat;
     int maximum = max_note_ticks(division);
-    for (auto id : stream.ids) {
-        auto type = labels.at(id).substr(0, labels[id].find('_'));
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto id = ids[i];
+        const auto& label = labels.at(id);
+        auto type = label.substr(0, label.find('_'));
         auto [kind, value, extra] = tokens[id];
         bool invalid =
             !previous.empty() && (!graph.contains(previous) || !graph.at(previous).contains(type));
@@ -157,14 +172,20 @@ double MusicTokenizer::tokens_errors(const TokSequence& input) const {
             last[program] = value;
             if (note_on_off && has_duration[program + 1])
                 active[{program, value}].push_back(time);
-            if (settings.remove_duplicated_notes && !pitches.emplace(program, value).second)
-                invalid = true;
+            if (settings.remove_duplicated_notes) {
+                // PerTok can play the same pitch twice within a single grid step.
+                int offset = 0;
+                if (i + 1 < ids.size() && tokens.at(ids[i + 1]).kind == Kind::MicroTiming)
+                    offset = tokens[ids[i + 1]].value;
+                if (!pitches.emplace(program, value, offset).second)
+                    invalid = true;
+            }
         }
         errors += invalid;
         previous = type;
     }
     for (const auto& [key, starts] : active)
         errors += starts.size();
-    return double(errors) / (input.ids.empty() ? stream.ids.size() : input.ids.size());
+    return errors;
 }
 } // namespace miditok
