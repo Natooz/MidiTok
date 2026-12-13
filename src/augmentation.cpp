@@ -1,33 +1,14 @@
+#include "dataset.h"
+#include "instruments.h"
 #include "timing.h"
 #include <atomic>
 #include <cmath>
 #include <fstream>
-#include <future>
 #include <nlohmann/json.hpp>
 
 namespace miditok {
 namespace fs = std::filesystem;
 namespace {
-// Inclusive General MIDI ranges in program order, checked against MIDI_INSTRUMENTS.
-constexpr std::array<Range, 128> pitch_ranges{{
-    {21, 108}, {21, 108}, {21, 108}, {21, 108}, {28, 103}, {28, 103}, {41, 89},  {36, 96},
-    {60, 108}, {72, 108}, {60, 84},  {53, 89},  {48, 84},  {65, 96},  {60, 77},  {60, 84},
-    {36, 96},  {36, 96},  {36, 96},  {21, 108}, {36, 96},  {53, 89},  {60, 84},  {53, 89},
-    {40, 84},  {40, 84},  {40, 86},  {40, 86},  {40, 86},  {40, 86},  {40, 86},  {40, 86},
-    {28, 55},  {28, 55},  {28, 55},  {28, 55},  {28, 55},  {28, 55},  {28, 55},  {28, 55},
-    {55, 93},  {48, 84},  {36, 72},  {28, 55},  {28, 93},  {28, 93},  {23, 103}, {36, 57},
-    {28, 96},  {28, 96},  {36, 96},  {36, 96},  {48, 79},  {48, 79},  {48, 84},  {48, 72},
-    {58, 94},  {34, 75},  {29, 55},  {58, 82},  {41, 77},  {36, 96},  {36, 96},  {36, 96},
-    {54, 87},  {49, 80},  {42, 75},  {37, 68},  {58, 91},  {52, 81},  {34, 72},  {50, 91},
-    {74, 108}, {60, 96},  {60, 96},  {60, 96},  {60, 96},  {55, 84},  {60, 96},  {60, 84},
-    {21, 108}, {21, 108}, {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},  {21, 108},
-    {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},
-    {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},  {36, 96},
-    {48, 77},  {48, 84},  {50, 79},  {55, 84},  {48, 79},  {36, 77},  {55, 96},  {48, 72},
-    {72, 84},  {60, 72},  {52, 76},  {0, 127},  {0, 127},  {0, 127},  {0, 127},  {0, 127},
-    {0, 127},  {0, 127},  {0, 127},  {0, 127},  {0, 127},  {0, 127},  {0, 127},  {0, 127},
-}};
-
 int duration_ticks(double value, int scale) {
     const auto ticks = std::nearbyint(value * scale);
     if (!std::isfinite(ticks) || ticks < INT32_MIN || ticks > INT32_MAX)
@@ -45,7 +26,7 @@ std::vector<AugmentationOffsets> offsets_for(const Score& score,
             if (track.is_drum || track.notes.empty())
                 continue;
             const auto [first, last] = options.restrict_on_program_tessitura
-                                           ? pitch_ranges.at(track.program)
+                                           ? detail::pitch_ranges.at(track.program)
                                            : Range{0, 127};
             for (const auto& note : track.notes) {
                 low = std::max(low, first - note.pitch);
@@ -147,18 +128,7 @@ std::size_t augment_dataset(const fs::path& data_path, const AugmentationOptions
     const auto root = fs::weakly_canonical(data_path);
     const auto output =
         files.out_path.empty() ? root : fs::weakly_canonical(fs::absolute(files.out_path));
-    // Snapshot input paths before writing, excluding a nested output directory.
-    std::vector<fs::path> paths;
-    for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
-        const auto& path = it->path();
-        if (path == output)
-            it.disable_recursion_pending();
-        const auto ext = path.extension();
-        if (it->is_regular_file() &&
-            (ext == ".mid" || ext == ".midi" || ext == ".MID" || ext == ".MIDI" ||
-             (files.read_abc && files.write_abc && (ext == ".abc" || ext == ".ABC"))))
-            paths.push_back(path);
-    }
+    auto paths = detail::music_files(root, files.read_abc && files.write_abc, output);
     if (paths.empty())
         return 0;
     // Reserve original names before workers start writing, even when copying
@@ -168,52 +138,40 @@ std::size_t augment_dataset(const fs::path& data_path, const AugmentationOptions
         for (const auto& path : paths)
             originals.insert(output / path.lexically_relative(root));
     fs::create_directories(output);
-    std::atomic_size_t next = 0, variants = 0, tracks = 0;
-    auto worker = [&] {
-        for (auto index = next++; index < paths.size(); index = next++) {
-            const auto& path = paths[index];
-            const bool abc = path.extension() == ".abc" || path.extension() == ".ABC";
-            Score score;
-            try {
-                score = abc ? files.read_abc(path) : Score::read_midi(path);
-            } catch (const symusic::ParseError&) {
-                continue;
-            }
-            const auto original = output / path.lexically_relative(root);
-            fs::create_directories(original.parent_path());
-            if (files.copy_original_in_new_location && output != root)
-                fs::copy_file(path, original, fs::copy_options::overwrite_existing);
-            if (score.tracks.empty())
-                continue;
-            for_each_augmentation(score, options, [&](const auto& offsets, const Score& variant) {
-                std::string suffix;
-                for (std::size_t i = 0; i < offsets.size(); ++i)
-                    if (offsets[i]) {
-                        suffix += suffix.empty() ? '#' : '_';
-                        suffix += "pvd"[i];
-                        suffix += std::to_string(offsets[i]);
-                    }
-                auto target = original.parent_path() / original.stem();
-                target += suffix;
-                target += original.extension();
-                if (originals.contains(target))
-                    return;
-                if (abc)
-                    files.write_abc(variant, target);
-                else
-                    variant.write_midi(target);
-                ++variants;
-                tracks += variant.tracks.size();
-            });
-        }
-    };
-    // Process a file on only one worker. Propagate write errors to the caller.
-    std::vector<std::future<void>> workers;
-    for (int i = 1; i < files.parallel_workers_size && std::size_t(i) < paths.size(); ++i)
-        workers.push_back(std::async(std::launch::async, worker));
-    worker();
-    for (auto& task : workers)
-        task.get();
+    std::atomic_size_t variants = 0, tracks = 0;
+    detail::for_each_file(paths.size(), files.parallel_workers_size, [&](std::size_t index) {
+        const auto& path = paths[index];
+        const bool abc = detail::lower_ascii(path.extension()) == ".abc";
+        auto score = detail::read_music(path, files.read_abc);
+        if (!score)
+            return;
+        const auto original = output / path.lexically_relative(root);
+        fs::create_directories(original.parent_path());
+        if (files.copy_original_in_new_location && output != root)
+            fs::copy_file(path, original, fs::copy_options::overwrite_existing);
+        if (score->tracks.empty())
+            return;
+        for_each_augmentation(*score, options, [&](const auto& offsets, const Score& variant) {
+            std::string suffix;
+            for (std::size_t i = 0; i < offsets.size(); ++i)
+                if (offsets[i]) {
+                    suffix += suffix.empty() ? '#' : '_';
+                    suffix += "pvd"[i];
+                    suffix += std::to_string(offsets[i]);
+                }
+            auto target = original.parent_path() / original.stem();
+            target += suffix;
+            target += original.extension();
+            if (originals.contains(target))
+                return;
+            if (abc)
+                files.write_abc(variant, target);
+            else
+                variant.write_midi(target);
+            ++variants;
+            tracks += variant.tracks.size();
+        });
+    });
 
     if (files.save_data_aug_report) {
         const nlohmann::json report{{"pitch_offsets", options.pitch_offsets},

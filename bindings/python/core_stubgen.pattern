@@ -1,12 +1,15 @@
 ^miditok\._core\.__prefix__$:
-    \from collections.abc import Mapping, Sequence
+    \from collections.abc import Callable, Mapping, Sequence
+    \from pathlib import Path
+    \from typing import TypeVar
     \from os import PathLike
     \from numpy import int32, int64, uint32
-    \from numpy.typing import NDArray
-    \from symusic import Score, Tick
+    \from numpy.typing import ArrayLike, NDArray
+    \from symusic import Note, Score, Tick, TimeSignature, Track
     \from .sequence import TokSequence, Event
     \from .attribute_controls import AttributeControl
     \from .classes import TokenizerConfig
+    _T = TypeVar("_T")
 
 ^miditok\._core\.(CPWord|Octuple|MuMIDI)\.__suffix__$:
     def _create_base_vocabulary(self) -> list[list[str]]: ...

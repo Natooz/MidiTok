@@ -8,22 +8,24 @@ from functools import partial
 from os import cpu_count
 from typing import TYPE_CHECKING, Any
 
-from symusic import Score
 from torch import LongTensor
 from torch.utils.data import Dataset
 from tqdm import tqdm
 from tqdm.contrib.concurrent import process_map
 
+import miditok
 from miditok.attribute_controls import create_random_ac_indexes
 from miditok.constants import (
     CPU_COUNT_ADDED_WORKERS,
     MAX_THREADS_PROCESSED_IN_PARALLEL,
-    SCORE_LOADING_EXCEPTION,
 )
+from miditok.tokenizer_training_iterator import _read_training_score
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
+
+    from symusic import Score
 
     from miditok import MusicTokenizer, TokSequence
 
@@ -53,17 +55,20 @@ class _DatasetABC(Dataset, ABC):
 
         # Reduce sequence length
         max_seq_len -= sum([1 for t in [bos_token_id, eos_token_id] if t is not None])
+        if max_seq_len < 1:
+            msg = "max_seq_len must allow a token in addition to BOS and EOS"
+            raise ValueError(msg)
         if len(token_ids) > max_seq_len:
             token_ids = token_ids[:max_seq_len]
             if not enforce_eos_token_if_seq_len_exceed_lim:
                 eos_token_id = None
 
         # Adds BOS and EOS tokens
-        if bos_token_id:
+        if bos_token_id is not None:
             if isinstance(token_ids[0], list):
                 bos_token_id = [bos_token_id] * len(token_ids[0])
             token_ids.insert(0, bos_token_id)
-        if eos_token_id:
+        if eos_token_id is not None:
             if isinstance(token_ids[0], list):
                 eos_token_id = [eos_token_id] * len(token_ids[0])
             token_ids.append(eos_token_id)
@@ -97,7 +102,7 @@ class DatasetMIDI(_DatasetABC):
     memory.
 
     **Important note:** you should probably use this class in concert with the
-    :py:func:`miditok.pytorch_data.split_files_for_training` method in order to train
+    :py:func:`miditok.utils.split_files_for_training` method in order to train
     your model with chunks of music files having token sequence lengths close to the
     ``max_seq_len`` value.
     When using this class with file chunks, the ``BOS`` and ``EOS`` tokens will only be
@@ -129,13 +134,9 @@ class DatasetMIDI(_DatasetABC):
     :param ac_bars_random_ratio_range: range of ratios (between 0 and 1 included) of
         bars to compute attribute controls on. If ``None`` is given, no bar attribute
         control will be used. (default: ``None``)
-    :param func_to_get_labels: a function to retrieve the label of a file. The method
-        must take two positional arguments: the first is either the
-        :class:`miditok.TokSequence` returned when tokenizing a file, the second is the
-        path to the file just loaded. The method must return an integer which
-        corresponds to the label id (and not the absolute value, e.g. if you are
-        classifying 10 musicians, return the id from 0 to 9 included corresponding to
-        the musician). (default: ``None``)
+    :param func_to_get_labels: called with the original score, the tokenized
+        sequence (or list of sequences) and the input path. Return an integer,
+        list of token ids or a tensor.
     :param sample_key_name: name of the dictionary key containing the sample data when
         iterating the dataset. (default: ``"input_ids"``)
     :param labels_key_name: name of the dictionary key containing the labels data when
@@ -169,7 +170,7 @@ class DatasetMIDI(_DatasetABC):
         super().__init__()
 
         # Set class attributes
-        self.files_paths = list(files_paths).copy()
+        self.files_paths = list(files_paths)
         self.tokenizer = tokenizer
         self.max_seq_len = max_seq_len
         self.bos_token_id = bos_token_id
@@ -242,14 +243,15 @@ class DatasetMIDI(_DatasetABC):
         """
         samples = []
         labels = [] if func_to_get_labels else None
-        try:
-            score = Score(file_path)
-        except SCORE_LOADING_EXCEPTION:
+        score = _read_training_score(file_path)
+        if score is None:
             return samples, labels
         tokseq = self._tokenize_score(score)
         if self.tokenizer.one_token_stream:
             tokseq = [tokseq]
         for seq in tokseq:
+            if not seq.ids:
+                continue
             samples.append(LongTensor(seq.ids))
             if func_to_get_labels is not None and labels is not None:
                 label = func_to_get_labels(score, seq, file_path)
@@ -280,17 +282,14 @@ class DatasetMIDI(_DatasetABC):
 
         # Tokenize on the fly
         else:
-            # The tokenization steps are outside the try bloc as if there are errors,
-            # we might want to catch them to fix them instead of skipping the iteration.
-            try:
-                score = Score(self.files_paths[idx])
-            except SCORE_LOADING_EXCEPTION:
+            score = _read_training_score(self.files_paths[idx])
+            tseq = self._tokenize_score(score) if score is not None else None
+            if not tseq:
                 item = {self.sample_key_name: None}
                 if self.func_to_get_labels is not None:
                     item[self.labels_key_name] = labels
                 return item
 
-            tseq = self._tokenize_score(score)
             # If not one_token_stream, we only take the first track/sequence
             token_ids = tseq.ids if self.tokenizer.one_token_stream else tseq[0].ids
             if self.func_to_get_labels is not None:
@@ -306,6 +305,19 @@ class DatasetMIDI(_DatasetABC):
         return item
 
     def _tokenize_score(self, score: Score) -> TokSequence | list[TokSequence]:
+        """Read chunk markers before preprocessing can discard score metadata."""
+        add_bos_token = add_eos_token = True
+        for marker in score.markers:
+            if marker.time != 0:
+                break
+            if marker.text.startswith("miditok: chunk"):
+                chunk_id, chunk_id_last = map(
+                    int, marker.text.split(" ")[-1].split("/")
+                )
+                add_bos_token = chunk_id == 0
+                add_eos_token = chunk_id == chunk_id_last
+                break
+
         # Preprocess the music file
         score = self.tokenizer.preprocess_score(score)
 
@@ -328,41 +340,15 @@ class DatasetMIDI(_DatasetABC):
 
         # If tokenizing on the fly a multi-stream tokenizer, only keeps the first track
         if not self.pre_tokenize and not self.tokenizer.one_token_stream:
-            tokseq = [tokseq[0]]
+            tokseq = tokseq[:1]
 
-        # If this file is a chunk (split_files_for_training), determine its id.
-        # By default, we add BOS and EOS tokens following the values of
-        # self.bos_token_id and self.eos_token_id (that may be None), except when the
-        # file is identified as a chunk.
-        add_bos_token = add_eos_token = True
-        for marker in score.markers:
-            if marker.time != 0:
-                break
-            if marker.text.startswith("miditok: chunk"):
-                chunk_id, chunk_id_last = map(
-                    int, marker.text.split(" ")[-1].split("/")
-                )
-                add_bos_token = chunk_id == 0
-                add_eos_token = chunk_id == chunk_id_last
-
-        # Preprocessing token ids: reduce sequence length, add BOS/EOS tokens
-        if self.tokenizer.one_token_stream:
-            tokseq.ids = self._preprocess_token_ids(
-                tokseq.ids,
+        for seq in [tokseq] if self.tokenizer.one_token_stream else tokseq:
+            seq.ids = self._preprocess_token_ids(
+                seq.ids,
                 self.max_seq_len,
                 self.bos_token_id if add_bos_token else None,
                 self.eos_token_id if add_eos_token else None,
-                enforce_eos_token_if_seq_len_exceed_lim=False,
             )
-        else:
-            for seq in tokseq:
-                seq.ids = self._preprocess_token_ids(
-                    seq.ids,
-                    self.max_seq_len,
-                    self.bos_token_id if add_bos_token else None,
-                    self.eos_token_id if add_eos_token else None,
-                    enforce_eos_token_if_seq_len_exceed_lim=False,
-                )
 
         return tokseq
 
@@ -394,11 +380,11 @@ class DatasetJSON(_DatasetABC):
     **This class is only compatible with tokens saved as a single stream of tokens
     (** ``tokenizer.one_token_stream`` **).** If you plan to use it with token files
     containing multiple token streams, you should first split each track token sequence
-    with the :py:func:`miditok.pytorch_data.split_dataset_to_subsequences` method.
+    with the :py:func:`miditok.utils.split_tokens_files_to_subsequences` method.
 
     If your dataset contains token sequences with lengths largely varying, you might
     want to first split it into subsequences with the
-    :py:func:`miditok.pytorch_data.split_files_for_training` method before loading
+    :py:func:`miditok.utils.split_files_for_training` method before loading
     it to avoid losing data.
 
     :param files_paths: list of paths to files to load.
@@ -418,9 +404,6 @@ class DatasetJSON(_DatasetABC):
         self.max_seq_len = max_seq_len
         self.bos_token_id = bos_token_id
         self.eos_token_id = eos_token_id
-        self._effective_max_seq_len = max_seq_len - sum(
-            [1 for tok in [bos_token_id, eos_token_id] if tok is not None]
-        )
         super().__init__()
 
     def __getitem__(self, idx: int) -> dict[str, LongTensor]:
@@ -430,11 +413,14 @@ class DatasetJSON(_DatasetABC):
         :param idx: index of the file to load.
         :return: the tokens as a dictionary mapping to the token ids as a tensor.
         """
-        with self.files_paths[idx].open() as json_file:
-            token_ids = json.load(json_file)["ids"]
+        if hasattr(miditok, "_core"):
+            token_ids = miditok._core._load_training_ids(self.files_paths[idx])
+        else:
+            with self.files_paths[idx].open() as json_file:
+                token_ids = json.load(json_file)["ids"]
         token_ids = self._preprocess_token_ids(
             token_ids,
-            self._effective_max_seq_len,
+            self.max_seq_len,
             self.bos_token_id,
             self.eos_token_id,
         )

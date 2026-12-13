@@ -1,5 +1,6 @@
 """Exercise the installed MidiTok wheel with Symusic 0.7."""
 
+import ast
 import hashlib
 import pydoc
 from dataclasses import replace
@@ -142,21 +143,35 @@ def test_installed_api() -> None:
     package = Path(miditok.__file__).parent
     assert (package / "py.typed").exists()
     stub = (package / "_core.pyi").read_text(encoding="utf-8")
+    ast.parse(stub)
     assert "class REMI(MusicTokenizer)" in stub
     assert "NDArray[uint32]" in stub
     for obj in (
         REMI,
         REMI.encode,
         REMI.encode_ids,
+        REMI.tokenize_dataset,
+        miditok.utils.get_score_programs,
+        miditok.utils.is_track_empty,
+        miditok.utils.compute_ticks_per_bar,
+        miditok.utils.detect_chords,
+        miditok.utils.filter_dataset,
+        miditok.utils.merge_tracks_per_class,
+        miditok.MusicTokenizer.save_pretrained,
+        miditok.MusicTokenizer.from_pretrained,
+        miditok.MusicTokenizer.push_to_hub,
         miditok.BEAT,
         miditok.MMM,
         miditok.PerTok,
         miditok.data_augmentation.augment_score,
         miditok.data_augmentation.augment_score_multiple_offsets,
         miditok.data_augmentation.augment_dataset,
+        miditok.utils.split_files_for_training,
+        miditok.utils.split_score_per_note_density,
+        miditok.utils.split_tokens_files_to_subsequences,
     ):
         assert obj.__doc__
-        description = obj.__doc__.splitlines()[-1]
+        description = obj.__doc__.strip().splitlines()[-1].strip()
         assert description
         assert description in stub
         assert description in pydoc.render_doc(obj)

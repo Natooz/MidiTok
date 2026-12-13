@@ -6,6 +6,7 @@ from copy import copy
 from math import ceil
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 from symusic import (
     ControlChange,
@@ -16,14 +17,19 @@ from symusic import (
     Score,
     Tempo,
     TimeSignature,
+    Track,
 )
 
 import miditok.utils
 from miditok import REMI, TokenizerConfig
-from miditok.constants import CLASS_OF_INST
+from miditok.constants import CHORD_MAPS, CLASS_OF_INST
 from miditok.utils import (
+    compute_ticks_per_bar,
+    detect_chords,
     get_bars_ticks,
     get_beats_ticks,
+    get_score_programs,
+    is_track_empty,
     merge_same_program_tracks,
     merge_tracks,
     remove_duplicated_notes,
@@ -52,6 +58,65 @@ else:
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_programs_and_empty_tracks() -> None:
+    """Keep kit numbers and check optional events independently of notes."""
+    music = Score(tpq=480) if NATIVE else Score.from_tpq(tpq=480)
+    drums = Track(program=8, is_drum=True)
+    drums.controls.append(ControlChange(0, 1, 100))
+    music.tracks.append(Track(program=2))
+    music.tracks.append(drums)
+    assert get_score_programs(music) == [(2, False), (8, True)]
+    assert is_track_empty(drums)
+    assert not is_track_empty(drums, check_controls=True)
+    assert is_track_empty(drums, check_pedals=True, check_pitch_bend=True)
+    drums.pitch_bends.append(PitchBend(10, 200))
+    assert not is_track_empty(drums, check_pitch_bend=True)
+    drums.notes.append(Note(0, 100, 40, 80))
+    assert not is_track_empty(drums)
+
+
+def test_ticks_per_bar() -> None:
+    """Round the beat duration before multiplying by the numerator."""
+    assert compute_ticks_per_bar(TimeSignature(0, 6, 8), 481) == 1440
+    assert compute_ticks_per_bar(TimeSignature(0, 3, 4), 480) == 1440
+
+
+def test_chords_across_meters() -> None:
+    """Only the first triad in the C++ consumer fits its beat-relative window."""
+    notes = [
+        Note(start + offset, 480, pitch, 80)
+        for start in (0, 960)
+        for offset, pitch in ((0, 60), (80, 64), (80, 67))
+    ]
+    sections = np.array([[960, 480], [1600, 240]])
+    (chord,) = detect_chords(notes, sections, CHORD_MAPS, program=24)
+    assert str(chord) == "Chord_C:maj"
+    assert chord.time == 0
+    assert chord.program == 24
+    assert not detect_chords(notes, sections, CHORD_MAPS, onset_offset=0)
+    assert len(detect_chords(notes, sections, CHORD_MAPS, beat_res=2)) == 2
+
+
+def test_chord_patterns() -> None:
+    """Use the first matching pattern, optional roots and unknown chord labels."""
+    notes = [Note(0, 120, pitch, 80) for pitch in (61, 65, 68)]
+    sections = np.array([[121, 480]])
+    patterns = {"first": (0, 4, 7), "another": (0, 4, 7)}
+    with pytest.warns(UserWarning, match="simul_notes_limit"):
+        (chord,) = detect_chords(notes, sections, patterns, simul_notes_limit=3)
+    assert chord.value == "C#:first"
+    assert chord.program is None
+    assert not detect_chords(notes, sections, {})
+    (unknown,) = detect_chords(
+        notes,
+        sections,
+        {},
+        specify_root_note=False,
+        unknown_chords_num_notes_range=(3, 6),
+    )
+    assert unknown.value == "ukn3"
 
 
 def test_containers_assertions() -> None:
@@ -313,8 +378,6 @@ def test_remove_duplicated_notes() -> None:
 def score(request: pytest.FixtureRequest) -> Score:
     """Build the score when each tick-grid test runs, outside module scope."""
     notes, tpq, *meters = request.param
-    from symusic import Track
-
     track = Track()
     for onset, duration in notes:
         track.notes.append(Note(onset, duration, 60, 100))

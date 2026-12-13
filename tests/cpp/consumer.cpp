@@ -80,6 +80,66 @@ int main(int argc, char** argv) {
     if (files != 1 || shortened.tracks.at(0).notes.at(1) != Note(2160, 15, 62, 120))
         throw std::runtime_error("Dataset augmentation");
 
+    const std::vector<std::filesystem::path> inputs{"dataset/song.mid",
+                                                   "dataset/augmented/song#d-240.mid"};
+    auto valid = miditok::filter_dataset(inputs, [](const auto& source, const auto& path) {
+        return path.filename() == "song.mid" && source.tracks.at(0).notes.at(0).duration == 480;
+    });
+    if (valid.size() != 1 || valid.front() != inputs.front())
+        throw std::runtime_error("Dataset filter");
+    tokenizer.tokenize_dataset(inputs, "tokens", true, false,
+        {.validation_fn = [](const auto& source) {
+             return source.tracks.at(0).notes.at(0).duration == 480;
+         },
+         .parallel_workers_size = 2});
+    if (tokenizer.load_tokens("tokens/song.json").at(0).ids != expected.ids ||
+        std::filesystem::exists("tokens/augmented/song#d-240.json"))
+        throw std::runtime_error("Dataset validation and encoding");
+
+    auto orchestra = score;
+    orchestra.tracks.emplace_back("Piano 2", 1).notes.emplace_back(0, 480, 1, 80);
+    orchestra.tracks.emplace_back("Guitar", 24);
+    miditok::merge_tracks_per_class(orchestra, std::vector<int>{0}, {{0, 2}}, {},
+                                    std::vector<int>{0, 1});
+    if (orchestra.tracks.size() != 1 || orchestra.tracks[0].program != 2 ||
+        orchestra.tracks[0].name != "Piano / Piano 2" || orchestra.note_count() != 2)
+        throw std::runtime_error("Instrument grouping or pitch filtering");
+
+    auto& drums = orchestra.tracks.emplace_back("Drums", 8, true);
+    drums.controls.emplace_back(0, 64, 127);
+    drums.controls.emplace_back(100, 64, 0);
+    if (miditok::get_score_programs(orchestra) != miditok::Programs{{2, false}, {8, true}} ||
+        !miditok::is_track_empty(drums) || miditok::is_track_empty(drums, true) ||
+        miditok::is_track_empty(drums, false, true))
+        throw std::runtime_error("Track programs or controller-only tracks");
+    if (miditok::compute_ticks_per_bar({0, 6, 8}, 481) != 1440)
+        throw std::runtime_error("Bar duration");
+
+    // At the meter change the onset tolerance drops from 120 to 60 ticks.
+    const std::vector<Note> triads{{0, 480, 60, 80}, {80, 480, 64, 80}, {80, 480, 67, 80},
+                                   {960, 480, 60, 80}, {1040, 480, 64, 80}, {1040, 480, 67, 80}};
+    const auto chords = miditok::detect_chords(triads, {{960, 480}, {1600, 240}},
+                                                config.chord_maps, {.program = 24});
+    if (chords.size() != 1 || chords[0].time != 0 || chords[0].program != 24 ||
+        std::get<std::string>(chords[0].value) != "C:maj" ||
+        std::get<std::string>(chords[0].desc) != "(0, 4, 7)")
+        throw std::runtime_error("Chord detection across meters");
+
+    const auto parts = miditok::split_score_per_ticks(score, {1920});
+    const auto bars = miditok::split_score_per_note_density(score, 5, 5, 0);
+    if (parts.size() != 2 || bars.size() != 2 ||
+        parts[1].tracks.at(0).notes.at(0) != Note(240, 240, 62, 120) ||
+        bars[1].tracks.at(0).notes != parts[1].tracks.at(0).notes)
+        throw std::runtime_error("Split score at bar boundary");
+    const auto training = miditok::split_files_for_training(
+        {"dataset/song.mid"}, tokenizer, "chunks", 5, {.num_overlap_bars = 0});
+    if (training.size() != 2 || miditok::Score::read_midi(training[1]).markers.at(0).text !=
+                                    "miditok: chunk 1/1")
+        throw std::runtime_error("Training chunk markers");
+    const auto blocks = miditok::split_seq_in_subsequences(expected, 2, 4);
+    if (blocks.size() != 3 || blocks.back().ids != std::vector<miditok::TokenId>{9, 10})
+        throw std::runtime_error("Minimum sequence length");
+
     score.tracks.emplace_back("Guitar", 24).notes.emplace_back(0, 480, 61, 64);
     config.use_programs = true;
     for (bool combined : {true, false}) {
@@ -191,6 +251,10 @@ int main(int argc, char** argv) {
     const auto variable = mumidi.encode_ids(triad).at(0);
     if (variable.row(0).size() != 3 || variable.row(3).size() != 5)
         throw std::runtime_error("MuMIDI variable row width");
+    const auto rows = miditok::split_seq_in_subsequences(variable, 1, 3);
+    if (rows.size() < 2 || rows[1].row(0).size() != 5 ||
+        !std::ranges::equal(rows[1].row(0), variable.row(3)))
+        throw std::runtime_error("MuMIDI split row offsets");
     const auto phrase = octuple.add_to_vocab("Phrase_Start", 0);
     octuple.save("octuple.json");
     const auto restored_octuple = miditok::Octuple::load("octuple.json");

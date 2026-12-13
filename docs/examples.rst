@@ -118,6 +118,8 @@ Creates a Dataset and a collator to be used with a PyTorch DataLoader to train a
 
 ..  code-block:: python
 
+    from pathlib import Path
+
     from miditok import REMI
     from miditok.pytorch_data import DatasetMIDI, DataCollator
     from torch.utils.data import DataLoader
@@ -128,8 +130,8 @@ Creates a Dataset and a collator to be used with a PyTorch DataLoader to train a
         files_paths=midi_paths,
         tokenizer=tokenizer,
         max_seq_len=1024,
-        bos_token_id=tokenizer.pad_token_id,
-        eos_token_id=tokenizer["BOS_None"],
+        bos_token_id=tokenizer["BOS_None"],
+        eos_token_id=tokenizer["EOS_None"],
     )
     collator = DataCollator(tokenizer.pad_token_id)
     data_loader = DataLoader(dataset=dataset, collate_fn=collator)
@@ -161,4 +163,30 @@ when the instrument ranges allow it.
         duration_offsets=[-0.5, 1],
         out_path=augmented,
     )
-    REMI().tokenize_dataset(augmented, Path("tokens"))
+    REMI().tokenize_dataset(
+        augmented,
+        Path("tokens"),
+        validation_fn=lambda score: any(track.notes for track in score.tracks),
+        parallel_workers_size=4,
+        overwrite_mode=False,
+    )
+
+The validator receives a copy of the Symusic score before quantization.
+Returning false skips that file. Changes to the copy have no effect on
+the tokens. Exceptions propagate to the caller.
+Set ``parallel_workers_size=1`` if your callback needs to run in input order.
+The output preserves subdirectories and uses numeric suffixes for existing
+files when ``overwrite_mode=False``. Install the ``abc`` extra to include ABC files.
+
+To select paths before tokenizing, use ``filter_dataset``. Its predicate also
+receives the original path. Invalid files stay on disk unless you explicitly
+pass ``delete_invalid_files=True``.
+
+.. code-block:: python
+
+    from miditok.utils import filter_dataset
+
+    paths = filter_dataset(
+        list(augmented.rglob("*.mid")),
+        valid_fn=lambda score, path: len(score.tracks) >= 2,
+    )

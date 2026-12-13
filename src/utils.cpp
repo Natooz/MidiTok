@@ -1,8 +1,26 @@
+#include "dataset.h"
+#include "instruments.h"
 #include "timing.h"
+#include <iterator>
 #include <tuple>
 
 namespace miditok {
 using namespace detail;
+
+Programs get_score_programs(const Score& score) {
+    Programs programs;
+    programs.reserve(score.tracks.size());
+    for (const auto& track : score.tracks)
+        programs.emplace_back(track.program, track.is_drum);
+    return programs;
+}
+
+bool is_track_empty(const Track& track, bool check_controls, bool check_pedals,
+                    bool check_pitch_bend) {
+    return track.notes.empty() && (!check_controls || track.controls.empty()) &&
+           (!check_pitch_bend || track.pitch_bends.empty()) &&
+           (!check_pedals || track.pedals().empty());
+}
 
 void remove_duplicated_notes(Track &track, bool consider_duration) {
     auto &notes = track.notes;
@@ -61,10 +79,92 @@ void merge_tracks(Score &score, bool effects, bool by_program) {
     score.tracks = std::move(tracks);
 }
 
+void merge_tracks_per_class(Score& score, const std::optional<std::vector<int>>& classes,
+                            const std::map<int, int>& programs, const std::map<int, int>& limits,
+                            const std::optional<std::vector<int>>& valid, bool filter_pitches) {
+    auto& tracks = score.tracks;
+    auto program = [](const Track& t) { return t.is_drum ? -1 : int(t.program); };
+    if (valid)
+        std::erase_if(tracks, [&](const Track& t) {
+            return std::find(valid->begin(), valid->end(), program(t)) == valid->end();
+        });
+
+    if (classes) {
+        // Sorting by program makes each requested family a contiguous range.
+        std::stable_sort(tracks.begin(), tracks.end(), [&](const Track& a, const Track& b) {
+            return program(a) < program(b);
+        });
+        for (int family : std::set<int>(classes->begin(), classes->end())) {
+            if (family < 0 || family > 16)
+                throw std::invalid_argument("Invalid instrument class");
+            const int low = family == 16 ? -1 : family * 8;
+            const int high = family == 16 ? -1 : low + 7;
+            const int target = programs.contains(family) ? programs.at(family) : low;
+            if (target < low || target > high)
+                throw std::invalid_argument("Program " + std::to_string(target) +
+                                            " is outside class " + std::to_string(family));
+            auto belongs = [&](const Track& t) {
+                return low <= program(t) && program(t) <= high;
+            };
+            auto first = std::find_if(tracks.begin(), tracks.end(), belongs);
+            if (first == tracks.end())
+                continue;
+            auto end = std::find_if_not(first, tracks.end(), belongs);
+            auto keep = end;
+            if (limits.contains(family) && limits.at(family) < end - first) {
+                const int limit = limits.at(family);
+                if (limit < 1)
+                    throw std::invalid_argument("Track limits must be positive");
+                std::stable_sort(first, end, [](const Track& a, const Track& b) {
+                    return a.notes.size() > b.notes.size();
+                });
+                keep = first + limit;
+            }
+            Score group(score.tpq());
+            group.tracks.assign(std::make_move_iterator(first), std::make_move_iterator(keep));
+            merge_tracks(group);
+            *first = std::move(group.tracks.front());
+            if (!first->is_drum)
+                first->program = static_cast<decltype(first->program)>(target);
+            tracks.erase(first + 1, end);
+        }
+    }
+    if (filter_pitches) {
+        for (auto& track : tracks) {
+            const auto [low, high] = track.is_drum ? Range{27, 88} : pitch_ranges.at(track.program);
+            std::erase_if(track.notes, [&](const auto& note) {
+                return note.pitch < low || note.pitch > high;
+            });
+        }
+    }
+}
+
+std::vector<std::filesystem::path> filter_dataset(
+    const std::vector<std::filesystem::path>& files,
+    const std::function<bool(const Score&, const std::filesystem::path&)>& valid_fn,
+    bool delete_invalid_files, ABCReader read_abc) {
+    std::vector<std::filesystem::path> valid;
+    for (const auto& path : files) {
+        if (!std::filesystem::is_regular_file(path))
+            continue;
+        auto score = read_music(path, read_abc);
+        if (score && (!valid_fn || valid_fn(*score, path)))
+            valid.push_back(path);
+        else if (delete_invalid_files)
+            std::filesystem::remove(path);
+    }
+    return valid;
+}
+
 int compute_ticks_per_beat(int denominator, int division) {
     if (denominator <= 0 || division <= 0)
         throw std::invalid_argument("Expected a positive denominator and time division");
     return tick(std::int64_t(division) * 4 / denominator);
+}
+
+int compute_ticks_per_bar(const Meter& time_sig, int time_division) {
+    return tick(std::int64_t(compute_ticks_per_beat(time_sig.denominator, time_division)) *
+                time_sig.numerator);
 }
 
 std::vector<Range> get_score_ticks_per_beat(const Score &score) {

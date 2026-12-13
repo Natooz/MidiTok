@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -21,8 +22,11 @@ using Range = std::pair<int, int>;
 /// Preserve declaration order for overlapping PerTok grids and equal-distance ties.
 using Resolution = std::vector<std::pair<Range, int>>;
 using Programs = std::vector<std::pair<int, bool>>;
+/// Chord qualities and semitone intervals in matching order.
+using ChordMaps = std::vector<std::pair<std::string, std::vector<int>>>;
 using Graph = std::map<std::string, std::set<std::string>>;
 using ControlIndexes = std::map<int, std::map<int, std::vector<int>>>;
+using ABCReader = Score (*)(const std::filesystem::path&);
 
 /// Velocity bounds are inclusive. Duration offsets and the minimum use the same unit.
 struct AugmentationLimits {
@@ -45,7 +49,7 @@ struct AugmentationDatasetOptions {
     std::filesystem::path out_path;
     bool copy_original_in_new_location = true, save_data_aug_report = true;
     int parallel_workers_size = 1;
-    Score (*read_abc)(const std::filesystem::path&) = nullptr;
+    ABCReader read_abc = nullptr;
     void (*write_abc)(const Score&, const std::filesystem::path&) = nullptr;
 };
 
@@ -71,14 +75,31 @@ std::size_t augment_dataset(const std::filesystem::path& data_path,
                             const AugmentationOptions& options,
                             const AugmentationDatasetOptions& files = {});
 
+/// Return (program, is_drum) in track order, preserving drum kit numbers.
+Programs get_score_programs(const Score& score);
+/// Check notes and optionally controls, closed CC64 pedal intervals or pitch bends.
+/// Lyrics do not count. The controls check includes CC64 messages.
+bool is_track_empty(const Track& track, bool check_controls = false, bool check_pedals = false,
+                    bool check_pitch_bend = false);
 /// Merge tracks in place, optionally grouping by program with all drums together.
 void merge_tracks(Score& score, bool effects = true, bool by_program = false);
+/// Merge selected General MIDI families in place. Keep only valid_programs first
+/// (drums use -1 and class 16). Per-class limits retain the most populated tracks.
+/// Apply pitch filtering after assigning each merged track its target program.
+void merge_tracks_per_class(Score& score,
+                            const std::optional<std::vector<int>>& classes_to_merge = std::nullopt,
+                            const std::map<int, int>& new_program_per_class = {},
+                            const std::map<int, int>& max_num_of_tracks_per_inst_class = {},
+                            const std::optional<std::vector<int>>& valid_programs = std::nullopt,
+                            bool filter_pitches = true);
 /// Trim overlapping notes of the same pitch in onset order.
 void fix_offsets_overlapping_notes(Track& track);
 /// Drop adjacent notes with equal onsets and pitches, optionally comparing durations.
 void remove_duplicated_notes(Track& track, bool consider_duration = false);
 /// Return ticks per denominator-defined beat at the given ticks per quarter.
 int compute_ticks_per_beat(int time_sig_denominator, int time_division);
+/// Return ticks per bar, rounding down to whole ticks per beat before multiplying.
+int compute_ticks_per_bar(const symusic::TimeSignature<symusic::Tick>& time_sig, int time_division);
 /// Return exclusive end ticks and ticks per beat for successive meter sections.
 std::vector<Range> get_score_ticks_per_beat(const Score& score);
 
@@ -86,6 +107,15 @@ std::vector<Range> get_score_ticks_per_beat(const Score& score);
 Range num_bar_pos(const std::vector<TokenId>& ids, TokenId bar, const std::set<TokenId>& positions);
 /// Count note onsets per bar, optionally keeping separate counts for each track.
 std::vector<std::vector<int>> get_num_notes_per_bar(const Score& score, bool tracks_indep);
+/// Split at increasing tick boundaries. Reset each chunk to tick zero and keep
+/// the full duration of notes that start inside it.
+std::vector<Score> split_score_per_ticks(const Score& score, const std::vector<int>& ticks);
+/// Estimate lengths from note onsets and cut at bars, optionally overlapping them.
+/// The last chunk must reach min_seq_len (a quarter of max_seq_len by default).
+std::vector<Score> split_score_per_note_density(const Score& score, int max_seq_len,
+                                               double average_num_tokens_per_note,
+                                               int num_overlap_bars = 1,
+                                               std::optional<int> min_seq_len = std::nullopt);
 /// Split into local timelines at beat boundaries without cutting sustained notes.
 std::vector<Score> split_score_per_beats(const Score& score, int max_beats, int min_beats = 1);
 /// Copy global events into one score per track.
@@ -111,7 +141,7 @@ struct TokenizerConfig {
     std::vector<int> programs = all_programs(), use_note_duration_programs = all_programs();
     bool use_chords = false, chord_tokens_with_root_note = false;
     std::optional<Range> chord_unknown;
-    std::vector<std::pair<std::string, std::vector<int>>> chord_maps{
+    ChordMaps chord_maps{
         {"min", {0, 3, 7}},          {"maj", {0, 4, 7}},         {"dim", {0, 3, 6}},
         {"aug", {0, 4, 8}},          {"sus2", {0, 2, 7}},        {"sus4", {0, 5, 7}},
         {"7dom", {0, 4, 7, 10}},     {"7min", {0, 3, 7, 10}},    {"7maj", {0, 4, 7, 11}},
@@ -148,9 +178,31 @@ struct TokenizerConfig {
 struct Event {
     std::string type_;
     std::variant<int, double, std::string> value;
-    int time = -1, program = 0;
+    int time = -1;
+    std::optional<int> program = 0;
     std::variant<int, std::string> desc = 0;
 };
+
+/// Chord onset tolerance is onset_offset / beat_res beats. Unknown chord sizes
+/// use a half-open range, e.g. (3, 6) for three to five notes.
+struct ChordDetectionOptions {
+    std::optional<int> program;
+    bool specify_root_note = true;
+    int beat_res = 4, onset_offset = 1;
+    std::optional<Range> unknown_chords_num_notes_range;
+    int simul_notes_limit = 10;
+};
+
+/// Detect three- to five-note chords in notes sorted by onset then pitch.
+/// The first note is the root. The first matching interval pattern wins.
+/// Supply (exclusive end tick, ticks per beat) sections covering all onsets.
+/// Set unknown_chords_num_notes_range to a half-open range to include unmatched
+/// sizes. The onset tolerance is onset_offset / beat_res beats. The minimum
+/// lookahead is five. Omit program to leave the returned chord events unassigned.
+std::vector<Event> detect_chords(std::span<const symusic::Note<symusic::Tick>> notes,
+                                const std::vector<Range>& ticks_per_beat,
+                                const ChordMaps& chord_maps,
+                                const ChordDetectionOptions& options = {});
 
 /// Owned IDs for one stream, with labels, events and split points for full encodings.
 struct TokSequence {
@@ -175,6 +227,56 @@ struct TokenEvent {
     int time, program = 0, end = 0;
 };
 using Events = std::vector<TokenEvent>;
+
+/// Half-open slice boundaries for sequences of arbitrary Python or C++ elements.
+std::vector<Range> subsequence_ranges(std::size_t length, int min_seq_len, int max_seq_len);
+/// Split IDs by time step, keeping a final block of at least min_seq_len steps.
+/// Compound rows stay intact. Python also accepts sliceable sequences.
+std::vector<TokSequence> split_seq_in_subsequences(const TokSequence& seq, int min_seq_len,
+                                                  int max_seq_len);
+/// Save one token file per subsequence, preserving metadata and learned-ID flags.
+/// Set one_token_stream to false to process each track independently.
+void split_tokens_files_to_subsequences(const std::vector<std::filesystem::path>& files,
+                                        const std::filesystem::path& out_dir, int min_seq_len,
+                                        int max_seq_len, bool one_token_stream = true);
+
+class MusicTokenizer;
+/// Return readable paths in input order. The optional predicate receives the
+/// original score and path. Only delete malformed or rejected files when requested.
+std::vector<std::filesystem::path> filter_dataset(
+    const std::vector<std::filesystem::path>& files_paths,
+    const std::function<bool(const Score&, const std::filesystem::path&)>& valid_fn = {},
+    bool delete_invalid_files = false, ABCReader read_abc = nullptr);
+
+/// Callbacks run on the processing threads. A host can provide an ABC reader.
+struct TokenizationDatasetOptions {
+    std::function<bool(const Score&)> validation_fn;
+    int parallel_workers_size = 1;
+    ABCReader read_abc = nullptr;
+    std::function<void(const std::filesystem::path&)> on_missing;
+};
+
+/// Mean encoded steps per note across nonempty scores or independent tracks.
+double get_average_num_tokens_per_note(const MusicTokenizer& tokenizer,
+                                        const std::vector<std::filesystem::path>& files,
+                                        ABCReader read_abc = nullptr);
+
+/// Options for bar-aligned training chunks. Callbacks run on the workers.
+struct TrainingSplitOptions {
+    std::optional<double> average_num_tokens_per_note;
+    int num_overlap_bars = 1;
+    std::optional<int> min_seq_len;
+    std::function<Score(Score)> preprocessing_method;
+    int parallel_workers_size = 1;
+    ABCReader read_abc = nullptr;
+};
+
+/// Write bar-aligned MIDI chunks and return their paths in input order. Split
+/// independent tracks separately. ABC inputs produce MIDI to retain chunk markers.
+/// Reuse completed splits for unchanged inputs and options without a custom callback.
+std::vector<std::filesystem::path> split_files_for_training(
+    std::vector<std::filesystem::path> files, const MusicTokenizer& tokenizer,
+    const std::filesystem::path& save_dir, int max_seq_len, const TrainingSplitOptions& options = {});
 
 /// WordPiece maps words exceeding the limit to the unknown base token.
 /// Defaults are 100 characters per beat or 400 otherwise, with PAD as unknown.
@@ -278,13 +380,19 @@ class MusicTokenizer {
     void encode_token_ids(TokSequence& stream) const;
     /// Restore the base IDs of an encoded sequence in place.
     void decode_token_ids(TokSequence& stream) const;
+    /// Serialize the tokenizer, vocabulary and optional model into a JSON string.
+    std::string to_json() const;
     /// Save a versioned tokenizer, including vocabulary additions and learned IDs.
     void save(const std::filesystem::path& path) const;
-    /// Tokenize a directory or list of MIDI paths into a matching JSON file tree, serially.
-    /// When overwrite is false, append a numeric suffix to existing output names.
-    void tokenize_dataset(const std::vector<std::filesystem::path>& files,
-                          const std::filesystem::path& out_dir, bool overwrite = true,
-                          std::optional<bool> save_programs = std::nullopt) const;
+    /// Tokenize MIDI and supported ABC files into a matching JSON tree. Workers
+    /// call validation_fn on each score before preprocessing. Skip malformed and
+    /// rejected scores. Disable overwrite to append numeric suffixes. C++ returns
+    /// the number of input paths. Python warns about empty inputs and missing files
+    /// when verbose is true. Set parallel_workers_size to 1 for serial callbacks.
+    std::size_t tokenize_dataset(const std::vector<std::filesystem::path>& files,
+                                 const std::filesystem::path& out_dir, bool overwrite = true,
+                                 std::optional<bool> save_programs = std::nullopt,
+                                 const TokenizationDatasetOptions& options = {}) const;
     /// Save stream IDs and learned-ID flags with optional JSON metadata.
     static void save_tokens(const std::vector<TokSequence>& streams,
                             const std::filesystem::path& path, const std::string& metadata = "{}");

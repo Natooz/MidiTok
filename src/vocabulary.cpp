@@ -1,3 +1,4 @@
+#include "instruments.h"
 #include "timing.h"
 #include <algorithm>
 #include <cmath>
@@ -266,7 +267,7 @@ void MusicTokenizer::add_additional_tokens() {
     if (c.use_chords) {
         auto quality = [&](const std::string& name) {
             if (c.chord_tokens_with_root_note)
-                for (auto root : {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"})
+                for (auto root : detail::pitch_classes)
                     add(std::string("Chord_") + root + ":" + name, Kind::Chord);
             else
                 add("Chord_" + name, Kind::Chord);
