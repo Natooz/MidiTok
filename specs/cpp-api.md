@@ -206,9 +206,21 @@ or the MIDI range when `restrict_on_program_tessitura` is disabled.
 The dataset writer preserves relative paths and names the combined variant
 `song#p2_v5_d-240.mid`. It skips variants whose names are reserved for input
 files. By default it copies originals to a separate destination when given
-and writes a JSON summary in `data_augmentation_report.txt`. Python supplies
-the Symusic ABC converters. C++ hosts can provide both `read_abc` and
-`write_abc` callbacks for ABC files.
+and writes a JSON summary in `data_augmentation_report.txt`.
+
+## ABC files
+
+The [optional standalone adapter](../PORTING.md#optional-standalone-abc-support)
+adds `miditok::abc::read(path)` and `miditok::abc::write(score, path)`.
+Path-based encoding, training and dataset operations recognize `.abc` regardless
+of case. Each conversion sends a single self-contained file through binary
+pipes to a Symusic companion. Inputs and outputs are limited to 64 MiB each
+and the converter has 30 seconds to finish. Malformed music raises
+`symusic::ParseError`. A missing tool or invalid protocol response raises
+`std::runtime_error` and stops dataset processing.
+
+C++ hosts can still provide `read_abc` and `write_abc` callbacks for dataset
+operations in either build. Python uses Symusic's own ABC interface.
 
 ## Dataset tokenization and filtering
 
@@ -232,7 +244,6 @@ C++ uses one worker by default. Python defaults to the reported hardware
 concurrency plus four, capped at 32. Worker callbacks may run concurrently.
 Finish conflicting writes in input order. With overwrite enabled, the last
 accepted input wins. Otherwise add `_1`, `_2`, etc. to occupied names.
-Python provides the Symusic ABC reader. A C++ host can supply `read_abc`.
 
 `filter_dataset` preserves input order and passes both the score and path to
 its predicate. Deletion of malformed or rejected files requires explicit
@@ -369,6 +380,39 @@ When decoding a `TokSequence`, use its flag. Base and learned IDs can overlap.
 Preserve the existing Python inference rule for raw integer lists and arrays.
 For ambiguous model output use `TokSequence(ids=[4, 5], are_ids_encoded=True)`.
 Test with a trained model where both IDs are also valid base IDs.
+
+## Model training
+
+Enable `MIDITOK_WITH_MODELS` to train a tokenizer with a flat vocabulary.
+Pass a vector of file paths, a vector of base sequences, or a synchronous
+source. A source may reuse a sequence as soon as the sink returns.
+
+```cpp
+miditok::REMI tokenizer;
+tokenizer.train(2048, "BPE", [&](const miditok::MusicTokenizer::TrainingSink& emit) {
+    for (const auto& score : scores)
+        for (const auto& stream : tokenizer.encode(score, false))
+            emit(stream);
+}, {.min_frequency = 2, .max_token_length = 16});
+```
+
+The trainer counts distinct words as each sequence arrives. Bar, beat and
+special-token boundaries also apply during inference. MidiTok supplies the
+base alphabet and reserved symbols. Set the following `TrainingOptions` fields
+or pass the same names as Python keyword arguments.
+
+| Model | Options |
+| --- | --- |
+| All | `show_progress` reports the number of sequences processed |
+| BPE and WordPiece | `min_frequency`, `limit_alphabet`, `continuing_subword_prefix`, `end_of_word_suffix` |
+| BPE | `max_token_length` |
+| WordPiece | `max_input_chars_per_word`, `unk_token` (base ID, defaults to PAD) |
+| Unigram | `shrinking_factor`, `n_sub_iterations`, `max_piece_length`, `unk_token` (reserved ID) |
+
+Python accepts a base token label or its one-character symbol for `unk_token`.
+Affixes belong to model pieces and are removed when expanding to base IDs.
+Retraining the same model preserves its affixes, unknown token and WordPiece
+input limit unless overridden. Pass trainer-only settings again on each call.
 
 ## Vocabulary
 

@@ -52,6 +52,7 @@
     "keys": [],
     "tracks": [
       {
+        "name": "Acoustic Grand Piano",
         "program": 0,
         "is_drum": false,
         "notes": [[0, 8, 60, 63], [30, 4, 62, 127]],
@@ -59,6 +60,7 @@
         "bends": []
       },
       {
+        "name": "Acoustic Grand Piano",
         "program": 0,
         "is_drum": false,
         "notes": [[8, 4, 67, 127], [36, 4, 65, 63]],

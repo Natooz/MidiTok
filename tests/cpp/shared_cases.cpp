@@ -20,8 +20,9 @@ Score read_score(const Json& data) {
     for (auto [time, fifths, minor] : data.at("keys").get<std::vector<std::array<int, 3>>>())
         score.key_signatures.emplace_back(time, fifths, bool(minor));
     for (const auto& source : data.at("tracks")) {
-        auto& track = score.tracks.emplace_back("", source.at("program").get<int>(),
-                                                source.at("is_drum").get<bool>());
+        auto& track =
+            score.tracks.emplace_back(source.value("name", ""), source.at("program").get<int>(),
+                                      source.at("is_drum").get<bool>());
         for (auto [time, duration, pitch, velocity] :
              source.at("notes").get<std::vector<std::array<int, 4>>>())
             track.notes.emplace_back(time, duration, pitch, velocity);
@@ -50,7 +51,7 @@ void check_score(const Score& actual, const Score& expected) {
         const auto& a = actual.tracks[i];
         const auto& b = expected.tracks[i];
         const auto path = "tracks/" + std::to_string(i);
-        if (a.program != b.program || a.is_drum != b.is_drum)
+        if (a.name != b.name || a.program != b.program || a.is_drum != b.is_drum)
             throw std::runtime_error(path + " instrument");
         compare(path + "/notes", a.notes, b.notes);
         compare(path + "/controls", a.controls, b.controls);

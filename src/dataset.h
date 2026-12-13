@@ -32,15 +32,19 @@ inline std::vector<std::filesystem::path> music_files(const std::filesystem::pat
     return paths;
 }
 
+/// Select the input format before invoking Symusic.
+inline Score load_music(const std::filesystem::path& path, ABCReader reader = abc::reader) {
+    if (lower_ascii(path.extension()) != ".abc")
+        return Score::read_midi(path);
+    if (!reader)
+        throw std::invalid_argument("ABC input requires MIDITOK_WITH_ABC or an ABC reader");
+    return reader(path);
+}
+
 /// Skip unreadable music, but let conversion setup and preprocessing errors propagate.
 inline std::optional<Score> read_music(const std::filesystem::path& path, ABCReader read_abc) {
     try {
-        if (lower_ascii(path.extension()) == ".abc") {
-            if (!read_abc)
-                throw std::invalid_argument("ABC input requires an ABC reader");
-            return read_abc(path);
-        }
-        return Score::read_midi(path);
+        return load_music(path, read_abc);
     } catch (const symusic::ParseError&) {
         return std::nullopt;
     }

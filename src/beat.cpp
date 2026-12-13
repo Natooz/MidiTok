@@ -1,3 +1,4 @@
+#include "instruments.h"
 #include "timing.h"
 #include <tuple>
 
@@ -192,8 +193,7 @@ Score BEAT::tokens_to_score(const std::vector<TokSequence>& streams, const Progr
                 Range key{value, occurrences[value + 1]++};
                 auto [it, inserted] = tracks.emplace(key, score.tracks.size());
                 if (inserted)
-                    score.tracks.emplace_back(value == -1 ? "Drums" : "", std::max(0, value),
-                                              value == -1);
+                    add_decoded_track(score, value);
                 track = it->second;
                 previous.reset();
                 break;

@@ -26,6 +26,21 @@ using Programs = std::vector<std::pair<int, bool>>;
 using ChordMaps = std::vector<std::pair<std::string, std::vector<int>>>;
 using ControlIndexes = std::map<int, std::map<int, std::vector<int>>>;
 using ABCReader = Score (*)(const std::filesystem::path&);
+using ABCWriter = void (*)(const Score&, const std::filesystem::path&);
+
+namespace abc {
+#ifdef MIDITOK_WITH_ABC
+/// Read a self-contained ABC file through Symusic's abc2midi companion.
+Score read(const std::filesystem::path& path);
+/// Convert a score through Symusic's midi2abc companion before writing the ABC file.
+void write(const Score& score, const std::filesystem::path& path);
+inline constexpr ABCReader reader = read;
+inline constexpr ABCWriter writer = write;
+#else
+inline constexpr ABCReader reader = nullptr;
+inline constexpr ABCWriter writer = nullptr;
+#endif
+} // namespace abc
 
 /// Velocity bounds are inclusive. Duration offsets and the minimum use the same unit.
 struct AugmentationLimits {
@@ -48,8 +63,8 @@ struct AugmentationDatasetOptions {
     std::filesystem::path out_path;
     bool copy_original_in_new_location = true, save_data_aug_report = true;
     int parallel_workers_size = 1;
-    ABCReader read_abc = nullptr;
-    void (*write_abc)(const Score&, const std::filesystem::path&) = nullptr;
+    ABCReader read_abc = abc::reader;
+    ABCWriter write_abc = abc::writer;
 };
 
 /// Shift pitches in semitones, clip shifted velocities and shorten or extend notes.
@@ -245,20 +260,20 @@ class MusicTokenizer;
 std::vector<std::filesystem::path> filter_dataset(
     const std::vector<std::filesystem::path>& files_paths,
     const std::function<bool(const Score&, const std::filesystem::path&)>& valid_fn = {},
-    bool delete_invalid_files = false, ABCReader read_abc = nullptr);
+    bool delete_invalid_files = false, ABCReader read_abc = abc::reader);
 
 /// Callbacks run on the processing threads. A host can provide an ABC reader.
 struct TokenizationDatasetOptions {
     std::function<bool(const Score&)> validation_fn;
     int parallel_workers_size = 1;
-    ABCReader read_abc = nullptr;
+    ABCReader read_abc = abc::reader;
     std::function<void(const std::filesystem::path&)> on_missing;
 };
 
 /// Mean encoded steps per note across nonempty scores or independent tracks.
 double get_average_num_tokens_per_note(const MusicTokenizer& tokenizer,
                                         const std::vector<std::filesystem::path>& files,
-                                        ABCReader read_abc = nullptr);
+                                        ABCReader read_abc = abc::reader);
 
 /// Options for bar-aligned training chunks. Callbacks run on the workers.
 struct TrainingSplitOptions {
@@ -267,7 +282,7 @@ struct TrainingSplitOptions {
     std::optional<int> min_seq_len;
     std::function<Score(Score)> preprocessing_method;
     int parallel_workers_size = 1;
-    ABCReader read_abc = nullptr;
+    ABCReader read_abc = abc::reader;
 };
 
 /// Write bar-aligned MIDI chunks and return their paths in input order. Split
@@ -277,12 +292,19 @@ std::vector<std::filesystem::path> split_files_for_training(
     std::vector<std::filesystem::path> files, const MusicTokenizer& tokenizer,
     const std::filesystem::path& save_dir, int max_seq_len, const TrainingSplitOptions& options = {});
 
-/// WordPiece maps words exceeding the limit to the unknown base token.
-/// Defaults are 100 characters per beat or 400 otherwise, with PAD as unknown.
+/// Trainer settings. MidiTok supplies the base alphabet and reserved symbols.
+/// WordPiece defaults to 100 characters per beat or 400 otherwise, with PAD as unknown.
+/// BPE and WordPiece accept frequency, alphabet and affix settings. Unigram
+/// accepts a reserved unknown ID, piece length and EM training parameters.
 struct TrainingOptions {
     std::optional<std::size_t> max_input_chars_per_word;
     std::optional<TokenId> unk_token;
     std::uint64_t min_frequency = 0;
+    std::optional<std::size_t> limit_alphabet, max_token_length, max_piece_length;
+    std::optional<std::string> continuing_subword_prefix, end_of_word_suffix;
+    std::optional<double> shrinking_factor;
+    std::optional<std::uint32_t> n_sub_iterations;
+    bool show_progress = false;
 };
 
 /// Base interface for encoding tick-based Symusic scores and MIDI files.
@@ -293,13 +315,13 @@ class MusicTokenizer {
     virtual ~MusicTokenizer() = default;
     /// Quantize a copy of the input and filter unsupported events and instruments.
     Score preprocess_score(const Score& input) const;
-    /// Encode a score or MIDI file with IDs, token labels, events and timing metadata.
+    /// Encode a score, MIDI file or supported ABC file with IDs, token labels, events and timing metadata.
     std::vector<TokSequence> encode(const Score& score, bool apply_model = true,
                                     bool no_preprocess_score = false,
                                     const ControlIndexes& controls = {}) const;
     std::vector<TokSequence> encode(const std::filesystem::path& path,
                                     bool apply_model = true) const;
-    /// Encode a score or MIDI file as unsigned 32-bit IDs without constructing labels or events.
+    /// Encode a score, MIDI file or supported ABC file as unsigned 32-bit IDs without constructing labels or events.
     /// Read compound steps with row(). Python returns arrays for fixed widths and lists for MuMIDI.
     std::vector<TokSequence> encode_ids(const Score& score, bool apply_model = true,
                                         bool no_preprocess_score = false,
@@ -366,11 +388,22 @@ class MusicTokenizer {
     TokenId event_id(const std::string& label) const { return vocabulary.at(label); }
     /// Fill missing labels or IDs without overwriting existing sequence data.
     void complete_sequence(TokSequence& stream) const;
-    /// Train BPE, WordPiece or Unigram from streams of base tokens.
+    using TrainingSink = std::function<void(const TokSequence&)>;
+    using TrainingSource = std::function<void(const TrainingSink&)>;
+    /// Train BPE, WordPiece or Unigram in one pass over files or base sequences.
+    /// The trainer counts distinct words. Supply a source that calls the sink
+    /// synchronously for each sequence to avoid storing samples in memory.
+    /// BPE accepts max_token_length. BPE and WordPiece accept min_frequency,
+    /// limit_alphabet, continuing_subword_prefix and end_of_word_suffix.
+    /// WordPiece accepts max_input_chars_per_word. Unigram accepts max_piece_length,
+    /// shrinking_factor and n_sub_iterations. Both accept unk_token. Set
+    /// show_progress to report the number of sequences processed.
     void train(std::size_t vocab_size, const std::string& model,
                const std::vector<TokSequence>& samples, TrainingOptions options = {});
     void train(std::size_t vocab_size, const std::string& model,
                const std::vector<std::filesystem::path>& files, TrainingOptions options = {});
+    void train(std::size_t vocab_size, const std::string& model,
+               const TrainingSource& source, TrainingOptions options = {});
     const auto& trained_model_name() const { return model_name; }
     bool is_trained() const { return bool(learned); }
     const auto& vocab_model() const { return model_vocab; }
@@ -509,7 +542,7 @@ class MusicTokenizer {
 
   private:
     std::unordered_map<std::string, TokenId> vocabulary;
-    void open_model(const std::string& source, std::size_t size, const std::vector<TokenId>& ids,
+    void open_model(const std::string& source, std::size_t size, const TrainingSource& samples,
                     TrainingOptions options = {});
     std::vector<TokSequence> encode_score(const Score& score, bool ids_only, bool apply_model,
                                           bool prepared, const ControlIndexes& controls,

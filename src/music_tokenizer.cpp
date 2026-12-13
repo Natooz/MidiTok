@@ -1,3 +1,4 @@
+#include "dataset.h"
 #include "instruments.h"
 #include "timing.h"
 #include <cmath>
@@ -460,11 +461,11 @@ std::vector<TokSequence> MusicTokenizer::encode_ids(const Score& score, bool app
 }
 std::vector<TokSequence> MusicTokenizer::encode(const std::filesystem::path& path,
                                                 bool apply) const {
-    return encode(Score::read_midi(path), apply);
+    return encode(load_music(path), apply);
 }
 std::vector<TokSequence> MusicTokenizer::encode_ids(const std::filesystem::path& path,
                                                     bool apply) const {
-    return encode_ids(Score::read_midi(path), apply);
+    return encode_ids(load_music(path), apply);
 }
 Score MusicTokenizer::decode(const std::vector<TokSequence>& streams,
                              const Programs& programs) const {

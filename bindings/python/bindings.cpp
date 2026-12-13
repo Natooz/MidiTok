@@ -378,62 +378,75 @@ void train(MusicTokenizer& self, std::size_t size, nb::object model, nb::object 
                                        : nb::cast<std::string>(model);
     miditok::TrainingOptions options;
     for (auto [key, value] : kwargs) {
-        auto option = nb::cast<std::string>(key);
-        if (name == "WordPiece" && option == "max_input_chars_per_word")
-            options.max_input_chars_per_word = nb::cast<std::size_t>(value);
-        else if (name == "WordPiece" && option == "unk_token") {
-            auto ids = symbol_ids(value);
-            if (ids.size() != 1)
-                throw nb::value_error("unk_token must be one base symbol");
-            options.unk_token = ids.front();
-        } else if (name != "Unigram" && option == "min_frequency")
-            options.min_frequency = nb::cast<std::uint64_t>(value);
-        else if (option != "show_progress")
+        const auto option = nb::cast<std::string>(key);
+        auto assign = [&](auto& setting) {
+            if (!nb::try_cast(value, setting))
+                throw nb::value_error(("Invalid value for " + option).c_str());
+        };
+        if (option == "show_progress")
+            assign(options.show_progress);
+        else if (option == "unk_token" && (name == "WordPiece" || name == "Unigram")) {
+            std::string token;
+            assign(token);
+            if (self.vocab().contains(token))
+                options.unk_token = self.token_to_id(token);
+            else {
+                auto ids = symbol_ids(value);
+                if (ids.size() != 1)
+                    throw nb::value_error("unk_token must be a base symbol or token label");
+                options.unk_token = ids.front();
+            }
+        } else if (option == "continuing_subword_prefix" && name != "Unigram")
+            assign(options.continuing_subword_prefix);
+        else if (option == "end_of_word_suffix" && name != "Unigram")
+            assign(options.end_of_word_suffix);
+        else if (option == "shrinking_factor" && name == "Unigram")
+            assign(options.shrinking_factor);
+        else if (option == "min_frequency" && name != "Unigram")
+            assign(options.min_frequency);
+        else if (option == "limit_alphabet" && name != "Unigram")
+            assign(options.limit_alphabet);
+        else if (option == "max_token_length" && name == "BPE")
+            assign(options.max_token_length);
+        else if (option == "max_input_chars_per_word" && name == "WordPiece")
+            assign(options.max_input_chars_per_word);
+        else if (option == "max_piece_length" && name == "Unigram")
+            assign(options.max_piece_length);
+        else if (option == "n_sub_iterations" && name == "Unigram")
+            assign(options.n_sub_iterations);
+        else
             throw nb::type_error(("Unsupported training option: " + option).c_str());
     }
-    if (!files.is_none()) {
-        std::vector<std::filesystem::path> paths;
-        bool abc = false;
-        for (auto path : nb::iter(files)) {
-            auto file = nb::cast<std::filesystem::path>(path);
-            abc |= detail::lower_ascii(file.extension()) == ".abc";
-            paths.push_back(file);
-        }
-        if (!abc) {
-            nb::gil_scoped_release release;
-            self.train(size, name, paths, options);
-        } else {
-            Streams streams;
-            for (auto& path : paths)
-                for (auto& stream : self.encode(read_score(nb::cast(path)), false))
-                    streams.push_back(std::move(stream));
-            nb::gil_scoped_release release;
-            self.train(size, name, streams, options);
-        }
-    } else {
-        if (iterator.is_none())
-            throw nb::value_error("Provide files_paths or iterator");
-        Streams streams;
-        // TokTrainingIterator resets after StopIteration. Stop at the first sentinel.
-        auto samples_iter = nb::iter(iterator);
-        while (auto item = nb::steal<nb::object>(PyIter_Next(samples_iter.ptr()))) {
-            if (nb::isinstance<nb::str>(item))
-                streams.emplace_back().ids = symbol_ids(item);
+
+    const bool paths = !files.is_none();
+    if (!paths && iterator.is_none())
+        throw nb::value_error("Provide files_paths or iterator");
+    // Keep iteration on the calling thread. Stop at the first sentinel, including
+    // for TokTrainingIterator which resets itself after StopIteration.
+    auto samples = nb::iter(paths ? files : iterator);
+    nb::gil_scoped_release release;
+    self.train(size, name, [&](const MusicTokenizer::TrainingSink& emit) {
+        nb::gil_scoped_acquire acquire;
+        while (auto item = nb::steal<nb::object>(PyIter_Next(samples.ptr()))) {
+            if (paths) {
+                auto score = read_score(item);
+                nb::gil_scoped_release unlock;
+                for (const auto& seq : self.encode(score, false))
+                    emit(seq);
+            } else if (nb::isinstance<nb::str>(item))
+                emit(TokSequence{.ids = symbol_ids(item)});
             else if (nb::isinstance<nb::list>(item) && nb::len(item) &&
                      nb::isinstance<nb::str>(item[0])) {
                 for (auto word : nb::iter(item))
-                    streams.emplace_back().ids = symbol_ids(word);
+                    emit(TokSequence{.ids = symbol_ids(word)});
             } else {
-                auto samples = read_streams(self, item, true);
-                for (auto& sample : samples)
-                    streams.push_back(std::move(sample));
+                for (const auto& seq : read_streams(self, item, true))
+                    emit(seq);
             }
         }
         if (PyErr_Occurred())
             throw nb::python_error();
-        nb::gil_scoped_release release;
-        self.train(size, name, streams, options);
-    }
+    }, options);
 }
 void transform_ids(const MusicTokenizer& self, nb::object input, bool compress) {
     if (!nb::isinstance<nb::list>(input))

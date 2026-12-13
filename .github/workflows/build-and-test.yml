@@ -34,6 +34,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Build Symusic ABC companions for standalone tests
+        if: runner.os == 'Linux' && inputs.python-version == '3.14'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libuv1-dev
+          cmake -S build/symusic/packages/symusic-abc -B build/abc -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/abc --parallel 3
+          cmake --install build/abc --prefix build/abc-tools
+          echo "MIDITOK_ABC_BIN=$PWD/build/abc-tools/bin" >> "$GITHUB_ENV"
+
       - name: Test standalone C++ consumer
         if: inputs.python-version == '3.10' || runner.os == 'Linux'
         run: |
@@ -42,6 +52,7 @@ jobs:
           cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
             -DNLOHMANN_JSON_INCLUDE_DIR="$json_include" \
             -DMIDITOK_WITH_MODELS=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }} \
+            -DMIDITOK_WITH_ABC=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }} \
             -DFETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
           cmake --build build/native --config Release --parallel 3
           cmake --install build/native --config Release --prefix build/prefix

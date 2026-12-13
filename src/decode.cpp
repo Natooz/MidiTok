@@ -1,3 +1,4 @@
+#include "instruments.h"
 #include "timing.h"
 #include <deque>
 
@@ -35,7 +36,7 @@ Score MusicTokenizer::tokens_to_score(const std::vector<TokSequence>& streams,
         auto track = [&](int p) -> Track& {
             auto [it, inserted] = tracks.emplace(one_token_stream() ? p : 0, score.tracks.size());
             if (inserted)
-                score.tracks.emplace_back("", std::max(0, p), p == -1);
+                add_decoded_track(score, p);
             return score.tracks[it->second];
         };
         // Overlapping attacks of the same pitch are released in FIFO order.

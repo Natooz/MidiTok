@@ -1,3 +1,4 @@
+#include "instruments.h"
 #include "timing.h"
 
 namespace miditok {
@@ -130,7 +131,7 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
             auto [it, inserted] =
                 tracks.emplace(one_token_stream() ? program : 0, score.tracks.size());
             if (inserted)
-                score.tracks.emplace_back("", std::max(0, program), program == -1);
+                add_decoded_track(score, program);
             score.tracks[it->second].notes.emplace_back(now, length, pitch_token.value, intensity);
             last_end = std::max(last_end, time + length);
         }
