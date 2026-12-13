@@ -1,11 +1,5 @@
 """Constants for data encoding."""
 
-from importlib.metadata import version
-
-CURRENT_MIDITOK_VERSION = version("miditok")
-CURRENT_TOKENIZERS_VERSION = version("tokenizers")
-CURRENT_SYMUSIC_VERSION = version("symusic")
-
 MIDI_FILES_EXTENSIONS = {".mid", ".midi", ".MID", ".MIDI"}
 ABC_FILES_EXTENSIONS = {".abc", ".ABC"}
 SUPPORTED_MUSIC_FILE_EXTENSIONS = MIDI_FILES_EXTENSIONS | ABC_FILES_EXTENSIONS

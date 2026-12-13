@@ -1,0 +1,127 @@
+#include <algorithm>
+#include <miditok/miditok.h>
+#include <stdexcept>
+
+/// Exercise the same per-stream customization as the Python Phrase subclass.
+class Phrase : public miditok::REMI {
+  public:
+    Phrase() : REMI({}, {}, DeferInitialization{}) { initialize_vocabulary(); }
+
+  protected:
+    void create_base_vocabulary() override {
+        REMI::create_base_vocabulary();
+        add_to_vocab("Phrase_Start");
+    }
+    miditok::Events add_time_events(const miditok::Events& events, int tpq) const override {
+        auto result = REMI::add_time_events(events, tpq);
+        result.insert(result.begin(), miditok::TokenEvent{token_to_id("Phrase_Start"), 0});
+        return result;
+    }
+};
+
+int main(int argc, char** argv) {
+    if (argc != 2)
+        throw std::runtime_error("Expected a MIDI path");
+    miditok::TokenizerConfig config;
+    config.pitch_range = {60, 62};
+    config.beat_res = {{{0, 2}, 2}};
+    config.num_velocities = 2;
+    config.use_pitchdrum_tokens = false;
+    config.use_time_signatures = false;
+    miditok::REMI tokenizer(config);
+    miditok::Score score(480);
+    auto& notes = score.tracks.emplace_back("Piano").notes;
+    notes.emplace_back(0, 480, 60, 64);
+    notes.emplace_back(2160, 240, 62, 120);
+    const std::vector<std::string> vocabulary{
+        "PAD_None",       "BOS_None",       "EOS_None",       "MASK_None",      "Bar_None",
+        "Pitch_60",       "Pitch_61",       "Pitch_62",       "Velocity_63",    "Velocity_127",
+        "Duration_0.1.2", "Duration_1.0.2", "Duration_1.1.2", "Duration_2.0.2", "Position_0",
+        "Position_1",     "Position_2",     "Position_3",     "Position_4",     "Position_5",
+        "Position_6",     "Position_7"};
+    if (tokenizer.vocab().size() != vocabulary.size())
+        throw std::runtime_error("Vocabulary size");
+    for (std::size_t id = 0; id < vocabulary.size(); ++id)
+        if (tokenizer.id_to_token(id) != vocabulary[id] ||
+            tokenizer.token_to_id(vocabulary[id]) != id)
+            throw std::runtime_error("Vocabulary order");
+
+    const miditok::TokSequence expected{.ids = {4, 14, 5, 8, 11, 4, 15, 7, 9, 10}};
+    const auto full = tokenizer.encode(score);
+    const auto fast = tokenizer.encode_ids(score);
+    if (full.size() != 1 || full[0].ids != expected.ids || fast.size() != 1 ||
+        fast[0].ids != expected.ids || !fast[0].tokens.empty() || !fast[0].events.empty() ||
+        full[0].events[5].time != 8)
+        throw std::runtime_error("Reference IDs or events");
+    auto decoded = tokenizer.decode({expected});
+    using Note = symusic::Note<symusic::Tick>;
+    if (decoded.tpq() != 2 || decoded.note_count() != 2 ||
+        decoded.tracks.at(0).notes.at(0) != Note(0, 2, 60, 63) ||
+        decoded.tracks.at(0).notes.at(1) != Note(9, 1, 62, 127))
+        throw std::runtime_error("Decoded notes");
+
+    score.tracks.emplace_back("Guitar", 24).notes.emplace_back(0, 480, 61, 64);
+    config.use_programs = true;
+    for (bool combined : {true, false}) {
+        config.one_token_stream_for_programs = combined;
+        miditok::REMI multi(config);
+        const auto streams = multi.encode_ids(score);
+        const auto sequences = multi.encode(score);
+        if (streams.size() != (combined ? 1 : 2) || multi.decode(streams).tracks.size() != 2)
+            throw std::runtime_error("Stream mode");
+        for (std::size_t i = 0; i < streams.size(); ++i)
+            if (streams[i].ids != sequences.at(i).ids)
+                throw std::runtime_error("Stream IDs");
+    }
+    miditok::REMI defaults;
+    const auto real = defaults.encode_ids(argv[1]);
+    if (real.size() != 1 || real[0].ids.size() != 6036 ||
+        real[0].ids != defaults.encode(argv[1]).at(0).ids ||
+        defaults.decode(real).note_count() != 1661)
+        throw std::runtime_error("POP909_008");
+
+    miditok::TokenizerConfig expressive;
+    expressive.use_chords = true;
+    expressive.use_control_changes = true;
+    expressive.control_change_numbers = {1};
+    expressive.use_rests = true;
+    expressive.use_pitch_intervals = true;
+    miditok::Score triad(480);
+    auto& track = triad.tracks.emplace_back("Piano");
+    for (int note : {60, 64, 67})
+        track.notes.emplace_back(0, 480, note, 80);
+    track.notes.emplace_back(2400, 480, 69, 80);
+    track.controls.emplace_back(0, 1, 80);
+    miditok::REMI extended(expressive);
+    auto stream = extended.encode(triad).at(0);
+    for (const auto& label :
+         {"Chord_maj", "ControlChange_1-82", "PitchIntervalChord_4", "Rest_4.0.2"})
+        if (std::find(stream.tokens.begin(), stream.tokens.end(), label) == stream.tokens.end())
+            throw std::runtime_error(label);
+    if (extended.tokens_errors(stream) != 0 || extended.decode({stream}).note_count() != 4)
+        throw std::runtime_error("Expressive sequence");
+    Phrase custom;
+    const miditok::MusicTokenizer& base = custom;
+    if (base.encode_ids(triad).at(0).ids.at(0) != base.token_to_id("Phrase_Start"))
+        throw std::runtime_error("Time event override");
+
+#ifdef TEST_MODELS
+    defaults.train(defaults.vocab().size() + 64, "BPE",
+                   std::vector<std::filesystem::path>{argv[1]});
+#endif
+    const auto streams = defaults.encode_ids(argv[1]);
+    defaults.save("remi.json");
+    defaults.save_tokens(streams, "tokens.json");
+    const auto loaded = miditok::REMI::load("remi.json");
+    auto restored = loaded.load_tokens("tokens.json");
+    if (loaded.encode_ids(argv[1]).at(0).ids != restored.at(0).ids ||
+        loaded.decode(restored).note_count() != 1661)
+        throw std::runtime_error("REMI artifacts");
+#ifdef TEST_MODELS
+    if (!restored.at(0).are_ids_encoded || restored.at(0).ids.size() >= real.at(0).ids.size())
+        throw std::runtime_error("Learned sequence");
+    loaded.decode_token_ids(restored.at(0));
+    if (restored.at(0).ids != real.at(0).ids)
+        throw std::runtime_error("Model expansion");
+#endif
+}

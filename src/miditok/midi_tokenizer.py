@@ -9,6 +9,7 @@ import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
+from importlib.metadata import version
 from os import cpu_count
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -68,9 +69,6 @@ from .constants import (
     CHR_ID_START,
     CONTINUOUS_CONTROL_CHANGE_NUMBERS,
     CPU_COUNT_ADDED_WORKERS,
-    CURRENT_MIDITOK_VERSION,
-    CURRENT_SYMUSIC_VERSION,
-    CURRENT_TOKENIZERS_VERSION,
     DEDUPLICABLE_CONTROL_CHANGE_NUMBERS,
     DEFAULT_TOKENIZER_FILE_NAME,
     DEFAULT_TRAINING_MODEL_NAME,
@@ -3696,9 +3694,9 @@ class MusicTokenizer(ABC, HFHubMixin):
         params = {
             "config": self.config.to_dict(serialize=True),
             "tokenization": self.__class__.__name__,
-            "miditok_version": CURRENT_MIDITOK_VERSION,
-            "symusic_version": CURRENT_SYMUSIC_VERSION,
-            "hf_tokenizers_version": CURRENT_TOKENIZERS_VERSION,
+            "miditok_version": version("miditok"),
+            "symusic_version": version("symusic"),
+            "hf_tokenizers_version": version("tokenizers"),
         }
         if self.is_trained:  # saves whole vocab if trained
             params["_vocab_base"] = self._vocab_base
@@ -3770,7 +3768,7 @@ class MusicTokenizer(ABC, HFHubMixin):
                     "local_files_only": local_files_only,
                     "token": token,
                     "library_name": "MidiTok",
-                    "library_version": CURRENT_MIDITOK_VERSION,
+                    "library_version": version("miditok"),
                 }
 
                 import inspect

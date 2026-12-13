@@ -1,0 +1,323 @@
+#include "timing.h"
+#include <cmath>
+
+namespace miditok {
+using namespace detail;
+Events MusicTokenizer::create_global_events(const Score& score) const {
+    Events events;
+    if (settings.use_time_signatures)
+        for (auto ts : score.time_signatures)
+            events.push_back({meter_ids.at({ts.numerator, ts.denominator}), ts.time});
+    if (settings.use_tempos)
+        for (auto change : score.tempos) {
+            auto it = std::find(tempo_mspq.begin(), tempo_mspq.end(), change.mspq);
+            if (it == tempo_mspq.end())
+                throw std::invalid_argument("Tempo is not quantized");
+            events.push_back({tempo + TokenId(it - tempo_mspq.begin()), change.time});
+        }
+    if (settings.use_key_signatures)
+        for (auto ks : score.key_signatures)
+            events.push_back({key + TokenId((ks.fifths + 7) * 2 + ks.minor), ks.time});
+    return events;
+}
+
+Events MusicTokenizer::create_track_events(const Score& score, std::size_t index) const {
+    const auto& track = score.tracks[index];
+    const auto& notes = track.notes;
+    const auto& c = settings;
+    const int p = track.is_drum ? -1 : track.program;
+    Events events;
+    events.reserve(notes.size() * 4);
+    auto emit = [&](TokenId id, int time, int end = 0) {
+        if (c.use_programs && !c.program_changes)
+            events.push_back({program_ids[p + 1], time, p, end});
+        events.push_back({id, time, p, end});
+    };
+    auto duration_id = [&](int time, int length) {
+        const int scale = beat(score, time) / positions_per_beat;
+        return duration + nearest(durations, length, scale);
+    };
+    if (c.use_sustain_pedals)
+        for (auto pedal : track.pedals()) {
+            const int instrument = c.use_programs ? p : 0;
+            events.push_back({pedal_ids[instrument + 1], pedal.time, p});
+            if (c.sustain_pedal_duration)
+                events.push_back({duration_id(pedal.time, pedal.duration), pedal.time, p, -1});
+            else
+                events.push_back({off_ids[instrument + 1], pedal.end(), p});
+        }
+    if (c.use_pitch_bends)
+        for (auto pb : track.pitch_bends)
+            emit(bend + nearest(bends, pb.value), pb.time);
+    if (c.use_control_changes)
+        for (auto cc : track.controls) {
+            auto it = controls.find(cc.number);
+            if (it != controls.end())
+                emit(cc_ids.at(cc.number) + nearest(it->second, cc.value), cc.time);
+        }
+
+    // Chords use the first note as root and require similar release times.
+    if (c.use_chords && !track.is_drum) {
+        int previous = -1;
+        for (std::size_t i = 0; i < notes.size();) {
+            const auto& root = notes[i];
+            if (root.time == previous) {
+                ++i;
+                continue;
+            }
+            const int tpb = beat(score, root.time);
+            const int window = tpb / c.beat_res.begin()->second;
+            auto stop = i + 1;
+            bool compatible = true;
+            while (stop < notes.size() && stop < i + 10 && notes[stop].time - root.time <= window) {
+                if (std::abs(notes[stop].end() - root.end()) > tpb / 2)
+                    compatible = false;
+                ++stop;
+            }
+            if (!compatible) {
+                i = stop;
+                continue;
+            }
+            if (root.duration <= tpb / 2)
+                while (notes[stop - 1].time != root.time)
+                    --stop;
+            const int count = int(stop - i);
+            if (count >= 3 && count <= 5 && notes[stop - 1].pitch - root.pitch <= 24) {
+                std::size_t quality = 0;
+                for (auto& [name, pattern] : c.chord_maps) {
+                    if (std::equal(pattern.begin(), pattern.end(), notes.begin() + i,
+                                   notes.begin() + stop, [&](int offset, const auto& note) {
+                                       return note.pitch - root.pitch == offset;
+                                   }))
+                        break;
+                    ++quality;
+                }
+                bool known = quality < c.chord_maps.size();
+                if (!known && c.chord_unknown && count >= c.chord_unknown->first &&
+                    count < c.chord_unknown->second) {
+                    quality += count - c.chord_unknown->first;
+                    known = true;
+                }
+                if (known)
+                    emit(chord + TokenId(c.chord_tokens_with_root_note
+                                             ? quality * 12 + root.pitch % 12
+                                             : quality),
+                         root.time);
+            }
+            previous = notes[stop - 1].time;
+            i = stop;
+        }
+    }
+    int last_time = -1, onset_pitch = 0, last_pitch = 0;
+    for (const auto& note : notes) {
+        const bool percussion = track.is_drum && c.use_pitchdrum_tokens;
+        TokenId id = percussion ? drum + (note.pitch - c.drums_pitch_range.first)
+                                : pitch + (note.pitch - c.pitch_range.first);
+        if (c.use_pitch_intervals && !track.is_drum) {
+            const bool same = last_time == note.time;
+            const int delta = note.pitch - (same ? last_pitch : onset_pitch);
+            if (last_time >= 0 && std::abs(delta) <= c.max_pitch_interval &&
+                note.time - last_time <=
+                    std::nearbyint(c.pitch_intervals_max_time_dist * beat(score, note.time))) {
+                id = (same ? chord_interval : interval) + delta;
+                if (!same)
+                    onset_pitch = note.pitch;
+            } else
+                onset_pitch = note.pitch;
+            last_time = note.time;
+            last_pitch = note.pitch;
+        }
+        emit(id, note.time, note.end());
+        if (c.use_velocities)
+            events.push_back({velocity + nearest(velocities, note.velocity), note.time, p});
+        if (has_duration[p + 1])
+            events.push_back({duration_id(note.time, note.duration), note.time, p, note.end()});
+    }
+    return events;
+}
+
+Event MusicTokenizer::to_event(TokenEvent e) const {
+    const auto& label = labels.at(e.id);
+    auto split = label.find('_');
+    Event event{label.substr(0, split), label.substr(split + 1), e.time, e.program};
+    const auto& token = tokens[e.id];
+    switch (token.kind) {
+    case Kind::Pitch:
+    case Kind::Drum:
+    case Kind::Interval:
+    case Kind::ChordInterval:
+    case Kind::Program:
+        event.value = token.value;
+        event.desc = e.end;
+        break;
+    case Kind::Position:
+        event.value = token.value;
+        event.desc = e.time;
+        break;
+    case Kind::Velocity:
+        event.desc = std::to_string(token.value);
+        [[fallthrough]];
+    case Kind::Pedal:
+    case Kind::PedalOff:
+    case Kind::Bend:
+        event.value = token.value;
+        break;
+    case Kind::Tempo:
+        event.value = tempos[token.value];
+        break;
+    case Kind::Duration:
+    case Kind::Rest:
+        event.desc = e.end < 0 ? "PedalDuration" : std::to_string(e.end - e.time) + " ticks";
+        break;
+    default:
+        break;
+    }
+    return event;
+}
+TokenEvent MusicTokenizer::from_event(const Event& event) const {
+    std::string label = event.type_ + "_";
+    if (auto* str = std::get_if<std::string>(&event.value))
+        label += *str;
+    else if (auto* number = std::get_if<int>(&event.value))
+        label += std::to_string(*number);
+    else {
+        label += std::to_string(std::get<double>(event.value));
+        while (label.back() == '0' && label[label.size() - 2] != '.')
+            label.pop_back();
+    }
+    return {token_to_id(label), event.time, event.program,
+            std::holds_alternative<int>(event.desc) ? std::get<int>(event.desc) : 0};
+}
+void MusicTokenizer::complete_sequence(TokSequence& stream) const {
+    if (stream.are_ids_encoded)
+        decode_token_ids(stream);
+    if (stream.ids.empty()) {
+        if (!stream.tokens.empty())
+            for (const auto& label : stream.tokens)
+                stream.ids.push_back(token_to_id(label));
+        else
+            for (auto& event : stream.events)
+                stream.ids.push_back(from_event(event).id);
+    }
+    if (stream.tokens.empty())
+        for (auto id : stream.ids)
+            stream.tokens.push_back(id_to_token(id));
+}
+
+std::pair<std::vector<int>, std::vector<int>> MusicTokenizer::split_ticks(const Score& score) {
+    std::vector<int> bars, beats;
+    int last = 0;
+    for (auto& track : score.tracks)
+        if (!track.notes.empty())
+            last = std::max(last, track.notes.back().time);
+    for (std::int64_t start = 0; start <= last;) {
+        auto& meter = meter_at(score, start);
+        if (!meter.numerator || !meter.denominator)
+            throw std::invalid_argument("Invalid time signature");
+        int tpb = score.tpq() * 4 / meter.denominator;
+        if (!tpb)
+            throw std::invalid_argument("Invalid preprocessed resolution");
+        bars.push_back(start);
+        for (int i = 0; i < meter.numerator && start <= last; ++i, start += tpb)
+            beats.push_back(start);
+    }
+    return {std::move(bars), std::move(beats)};
+}
+
+std::vector<TokSequence> MusicTokenizer::score_to_tokens(const Score& score, bool ids_only,
+                                                         bool apply_model,
+                                                         const ControlIndexes& indexes) const {
+    const auto globals = create_global_events(score);
+    const auto count = one_token_stream() || (score.tracks.empty() &&
+                                              (settings.use_tempos || settings.use_key_signatures))
+                           ? 1
+                           : score.tracks.size();
+    std::vector<Events> tracks(count, globals);
+    std::vector<int> bars, beats;
+    if (!ids_only || !indexes.empty() || (apply_model && is_trained()))
+        std::tie(bars, beats) = split_ticks(score);
+    for (std::size_t i = 0; i < score.tracks.size(); ++i) {
+        auto& events = tracks[one_token_stream() ? 0 : i];
+        if (auto it = indexes.find(i); it != indexes.end()) {
+            auto ac = attribute_events(score, i, bars, beats, it->second);
+            events.insert(events.end(), ac.begin(), ac.end());
+        }
+        auto notes = create_track_events(score, i);
+        events.insert(events.end(), notes.begin(), notes.end());
+    }
+    std::vector<TokSequence> streams;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& events = tracks[i];
+        sort_time(events);
+        if (one_token_stream() && settings.program_changes) {
+            Events with_programs;
+            int previous = -2;
+            for (const auto& e : events) {
+                auto kind = tokens.at(e.id).kind;
+                if (e.program != previous && kind != Kind::Meter && kind != Kind::Tempo &&
+                    kind != Kind::Pedal && kind != Kind::PedalOff && e.end != -1) {
+                    previous = e.program;
+                    with_programs.push_back({program_ids.at(previous + 1), e.time, previous});
+                }
+                with_programs.push_back(e);
+            }
+            events = std::move(with_programs);
+        }
+        auto timed = add_time_events(events, score.tpq());
+        if (!one_token_stream() && settings.program_changes && !score.tracks.empty()) {
+            const auto& track = score.tracks[i];
+            int p = track.is_drum ? -1 : track.program;
+            timed.insert(timed.begin(), TokenEvent{program_ids[p + 1], 0, p});
+        }
+        auto& seq = streams.emplace_back();
+        seq.ids.reserve(timed.size());
+        for (auto e : timed)
+            seq.ids.push_back(e.id);
+        if (!ids_only) {
+            seq.ticks_bars = bars;
+            seq.ticks_beats = beats;
+            seq.events.reserve(timed.size());
+            seq.tokens.reserve(timed.size());
+            for (auto e : timed) {
+                seq.tokens.push_back(id_to_token(e.id));
+                seq.events.push_back(to_event(e));
+            }
+        }
+        if (apply_model && is_trained()) {
+            compress(seq, timed, settings.encode_ids_split == "bar" ? bars : beats);
+        }
+    }
+    return streams;
+}
+std::vector<TokSequence> MusicTokenizer::encode(const Score& score, bool apply, bool prepared,
+                                                const ControlIndexes& indexes) const {
+    if (prepared)
+        return score_to_tokens(score, false, apply, indexes);
+    return score_to_tokens(preprocess_score(score), false, apply, indexes);
+}
+std::vector<TokSequence> MusicTokenizer::encode_ids(const Score& score, bool apply, bool prepared,
+                                                    const ControlIndexes& indexes) const {
+    if (prepared)
+        return score_to_tokens(score, true, apply, indexes);
+    return score_to_tokens(preprocess_score(score), true, apply, indexes);
+}
+std::vector<TokSequence> MusicTokenizer::encode(const std::filesystem::path& path,
+                                                bool apply) const {
+    return encode(Score::read_midi(path), apply);
+}
+std::vector<TokSequence> MusicTokenizer::encode_ids(const std::filesystem::path& path,
+                                                    bool apply) const {
+    return encode_ids(Score::read_midi(path), apply);
+}
+Score MusicTokenizer::decode(const std::vector<TokSequence>& streams,
+                             const Programs& programs) const {
+    for (const auto& stream : streams)
+        if (stream.are_ids_encoded || stream.ids.empty()) {
+            auto expanded = streams;
+            for (auto& seq : expanded)
+                complete_sequence(seq);
+            return tokens_to_score(expanded, programs);
+        }
+    return tokens_to_score(streams, programs);
+}
+} // namespace miditok

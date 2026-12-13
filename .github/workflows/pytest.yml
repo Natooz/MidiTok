@@ -4,12 +4,12 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, cpp]
   pull_request:
-    branches: [main]
+    branches: [main, cpp]
 
 jobs:
-  test:
+  reference:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -25,15 +25,15 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
 
-      - name: Install the project
-        run: uv sync --extra tests
+      - name: Install the 3.x reference
+        run: uv sync --project src --extra tests
 
       # Tokenizer training tests are significantly slower than others.
       # So that xdist don't assign chunks of training tests to the same worker, we use
       # the `--dist worksteal` distribution mode to dynamically reassign queued tests to
       # free workers.
       - name: Run tests
-        run: uv run pytest tests --cov=./ --cov-report=xml -n logical --dist worksteal --durations=0
+        run: uv run --project src --no-sync pytest tests --ignore=tests/native --cov=src/miditok --cov-report=xml -n logical --dist worksteal --durations=0
         env:
           HF_TOKEN_HUB_TESTS: ${{ secrets.HF_TOKEN_HUB_TESTS }}
 
@@ -43,14 +43,70 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.10", "3.14"]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
-      - name: Install dependencies
-        run: pip install hatch
-      - name: Build package
-        run: hatch build
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/checkout@v7
+        with:
+          repository: Yikai-Liao/symusic
+          ref: 496fca49e8244cd92d06c62f16719bad51a9bd36
+          path: build/symusic
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test standalone C++ consumer
+        if: matrix.python-version == '3.10' || runner.os == 'Linux'
+        run: |
+          python -m pip install nlohmann-json==3.12.0
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
+            -DNLOHMANN_JSON_INCLUDE_DIR="$(python -c 'import nlohmann_json; print(nlohmann_json.get_include())')" \
+            -DMIDITOK_WITH_MODELS=${{ matrix.python-version == '3.14' && 'ON' || 'OFF' }} \
+            -DFETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
+          cmake --build build/native --config Release --parallel 3
+          cmake --install build/native --config Release --prefix build/prefix
+          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build/prefix"
+          cmake --build build/consumer --config Release
+          ctest --test-dir build/consumer -C Release --output-on-failure
+
+      - name: Install Doxygen
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y doxygen ;;
+            macOS) brew install doxygen ;;
+            Windows) choco install doxygen.install -y
+              echo 'C:\Program Files\doxygen\bin' >> "$GITHUB_PATH" ;;
+          esac
+      - name: Build distribution and test installed wheel
+        run: |
+          python -m pip install build pytest tqdm ./build/symusic
+          python -m build -Ccmake.define.FETCHCONTENT_SOURCE_DIR_SYMUSIC="${{ github.workspace }}/build/symusic"
+          python -m pip install dist/*.whl
+          python -m pytest
+      - name: Run existing REMI tests against the installed wheel
+        run: |
+          python -m pytest tests/test_preprocess.py tests/test_attribute_controls.py -k 'REMI or preserve_commands'
+          python -m pytest tests/test_train.py tests/test_saving_loading_config.py -k 'not pertok'
+      - name: Compare REMI with the 3.x reference on identical scores
+        if: runner.os == 'Linux' && matrix.python-version == '3.14'
+        run: |
+          python -m venv build/reference
+          build/reference/bin/python -m pip install ./src pytest symusic==0.6.0
+          build/reference/bin/python -m tests.remi_parity build/parity
+          python -m tests.remi_parity build/parity
+      - name: Check installed type information
+        if: matrix.python-version == '3.14'
+        run: |
+          python -m pip install ty
+          ty check --python "$(python -c 'import sys; print(sys.executable)')"

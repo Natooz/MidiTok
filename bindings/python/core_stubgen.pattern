@@ -1,0 +1,9 @@
+^miditok\._core\.__prefix__$:
+    \from collections.abc import Mapping, Sequence
+    \from os import PathLike
+    \from numpy import uint32
+    \from numpy.typing import NDArray
+    \from symusic import Score, Tick
+    \from .sequence import TokSequence, Event
+    \from .attribute_controls import AttributeControl
+    \from .classes import TokenizerConfig
