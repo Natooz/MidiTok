@@ -84,6 +84,9 @@ def test_pooled_stream(
         assert any("Chord_maj" in row for row in stream.tokens)
     decoded = tokenizer.decode(ids)
     assert decoded == tokenizer.decode(stream)
+    # Tuple rows and labels must still decode like the fast integer list path.
+    assert tokenizer.decode([tuple(row) for row in ids]) == decoded
+    assert tokenizer.decode(replace(stream, ids=[], events=[])) == decoded
     assert sum(len(track.notes) for track in decoded.tracks) == 5
     assert any(track.is_drum for track in decoded.tracks)
     for partial in (replace(stream, ids=[]), replace(stream, tokens=[], events=[])):

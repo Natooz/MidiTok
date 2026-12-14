@@ -3,52 +3,93 @@
 This directory contains several benchmarks, measuring in particular encoding-decoding speeds, training speeds and sequence lengths.
 They are intended to give you reference points and help you to choose your tokenization parameters.
 
-## Native REMI
+## Native tokenizers
 
 Build and install the [C++ library and Python wheel](../PORTING.md) first.
 On Linux or macOS, run these commands from the repository root with the wheel
-environment active. The reference interpreter must have MidiTok 3 and Symusic
-0.6.0 installed.
+environment active. Use a separate interpreter for the 3.x reference.
 
 ```sh
 uv sync --project src --extra tests
 cmake -S benchmarks/native -B build/bench -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
 cmake --build build/bench --config Release
-python -m benchmarks.remi src/.venv/bin/python build/bench/bench_remi
+python -m benchmarks.tokenizers src/.venv/bin/python build/bench/bench_tokenizers > timings.csv
 ```
 
-[The runner](remi.py) compares untrained REMI with a combined stream, tempos,
-chords, rests, pedals and bends enabled. It checks the input score fields from
-both Python readers, every output ID across all three implementations and the
-decoded note counts. The [compatibility suite](../tests/tokenizer_parity.py)
+Append `--only CPWord Octuple` to the Python command to select a subset.
+The [runner](tokenizers.py) compares both Python readers' score fields, then
+checks every ID, row boundary and decoded note count across 3.x, the wheel
+and [standalone C++](native/tokenizers.cpp). Both native builds also check
+`encode_ids` against full encoding. The [compatibility suite](../tests/tokenizer_parity.py)
 checks decoded musical fields on a larger set of scores.
+
+Each untrained tokenizer uses one combined stream with programs. The same
+settings apply across implementations for each tokenizer.
+
+- Tempos are enabled except for Structured and PerTok. On POP909_008, 3.x
+  PerTok passes a fractional tempo tick to Symusic 0.6.0 and decoding fails.
+  PerTok still uses microtiming with 320 ticks per quarter, 30 bins and a
+  maximum shift of 0.125.
+- REMI, TSD and MIDILike enable chords, rests, pedals and bends.
+- MMM uses TSD. Octuple and MuMIDI use 2,048 bar embeddings to avoid clipping.
 
 ### Sample run on macOS ARM64
 
-Python 3.14.3, MidiTok 3 with Symusic 0.6.0, MidiTok 4.0.0a1 and standalone
-C++ in Release mode with Symusic 0.7. Each time is the median in milliseconds
-of nine calls after at least 25 ms of warmup, including result disposal.
+Across [all 90 measurements](native/macos-arm64.csv) on POP909_008, Aicha and
+Maestro_7, the wheel's median speedups over 3.x were **13.5× for encode()**,
+**5.0× for encode() including event access** and **32.6× for decode()**.
+These are medians of the 30 paired speedups. Parsing took longer in the wheel
+environment in all 30 cases. Preprocessing was faster in 21 cases.
 
-| Fixture | Build | Tokens | Parse | Arrow | Preprocess | Encode | Encode IDs | Decode | Peak MiB |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| POP909_008 | 3.x | 7,959 | 0.047 | — | 0.159 | 10.431 | — | 2.145 | 232.5 |
-| POP909_008 | 4.x | 7,959 | 0.057 | 0.036 | 0.078 | 1.553 | 0.108 | 0.076 | 46.0 |
-| POP909_008 | C++ | 7,959 | 0.092 | 0.035 | 0.015 | 0.248 | 0.076 | 0.026 | 6.5 |
-| Aicha | 3.x | 29,184 | 0.163 | — | 1.992 | 38.235 | — | 7.973 | 245.2 |
-| Aicha | 4.x | 29,184 | 0.235 | 0.148 | 0.311 | 6.353 | 0.463 | 0.268 | 59.1 |
-| Aicha | C++ | 29,184 | 0.236 | 0.134 | 0.068 | 0.907 | 0.317 | 0.100 | 14.0 |
-| Maestro_7 | 3.x | 100,544 | 0.492 | — | 0.696 | 129.645 | — | 27.450 | 287.2 |
-| Maestro_7 | 4.x | 100,544 | 0.712 | 0.414 | 1.018 | 24.699 | 1.679 | 0.908 | 98.6 |
-| Maestro_7 | C++ | 100,544 | 0.730 | 0.376 | 0.300 | 3.356 | 1.293 | 0.470 | 34.0 |
+### Python event construction
 
-Encoding starts with an in-memory score and includes preprocessing. Full
-encoding constructs labels and events. Decoding starts with a full sequence.
-Arrow measures a separate score round trip. The timings overlap and should
-not be added together. Peak RSS covers a fresh process for each row, including
-imports and retained results. The reference environment also loaded PyTorch.
+The wheel now constructs the editable Python `Event` list the first time
+`sequence.events` is read. For callers that skip event access, the median
+speedup over the previous wheel was **2.9×**. Including first access,
+overall time was similar (median speedup 1.02×). MuMIDI already
+returned an empty event list, so its timings changed little.
 
-Full Python encoding was 5.2–6.7 times faster on these three scores. On
-Maestro_7, the wheel spent more time parsing and preprocessing than MidiTok 3.
-For workloads that only need integers, `encode_ids` returned the same 100,544
-IDs in 1.68 ms.
+The table shows Maestro_7 in milliseconds. One step is a flat token or a
+compound row. **Previous 4.x** includes eager construction. **4.x + events**
+times `tokenizer.encode(score).events` from scratch. Use this column to
+compare with 3.x and standalone C++, which already build events during
+encoding. The IDs columns measure `encode_ids`.
+
+| Tokenizer | Steps | Encode 3.x | Previous 4.x | Encode 4.x | 4.x + events | Encode C++ | IDs 4.x | IDs C++ | Decode 3.x | Decode 4.x | Decode C++ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| BEAT | 67,930 | 101.20 | 14.64 | 4.66 | 14.24 | 2.29 | 1.21 | 0.93 | 29.89 | 0.91 | 0.45 |
+| CPWord | 31,725 | 160.79 | 63.73 | 17.35 | 63.60 | 6.11 | 1.88 | 1.50 | 31.41 | 1.70 | 0.39 |
+| MIDILike | 122,749 | 154.02 | 30.02 | 9.87 | 29.23 | 4.45 | 2.19 | 1.82 | 32.79 | 1.45 | 0.92 |
+| MMM | 71,814 | 52.31 | 16.19 | 5.63 | 15.84 | 2.35 | 1.03 | 0.67 | 24.77 | 0.64 | 0.27 |
+| MuMIDI | 42,173 | 41.65 | 10.51 | 10.39 | 10.34 | 1.74 | 4.76 | 1.75 | 40.23 | 2.18 | 0.56 |
+| Octuple | 20,450 | 100.26 | 37.31 | 10.44 | 36.48 | 3.90 | 1.62 | 1.24 | 46.22 | 1.39 | 0.42 |
+| PerTok | 133,817 | 207.71 | 31.77 | 9.49 | 30.97 | 3.97 | 1.43 | 1.03 | 43.76 | 0.88 | 0.36 |
+| REMI | 100,544 | 122.82 | 24.13 | 8.16 | 24.41 | 3.60 | 1.64 | 1.30 | 28.06 | 0.86 | 0.38 |
+| Structured | 102,250 | 83.85 | 23.00 | 7.00 | 22.93 | 2.83 | 0.97 | 0.61 | 22.59 | 0.66 | 0.20 |
+| TSD | 97,022 | 129.73 | 22.53 | 7.79 | 23.22 | 3.56 | 1.67 | 1.36 | 32.77 | 0.79 | 0.35 |
+
+The run used Python 3.14.3, the repository's 3.x source with Symusic 0.6.0,
+and MidiTok 4.0.0a1 with Symusic 0.7.0 in Release mode. Times are medians of
+nine calls after at least 25 ms of warmup, including result disposal. Encoding
+starts with an in-memory score and includes preprocessing. Decoding starts
+with the full sequence. Arrow measures a separate score round trip. These
+timings overlap.
+
+Peak RSS covers a fresh process per row, including imports, warmup and the
+retained sequence. The reference environment also loaded PyTorch.
+
+### Decoder optimizations
+
+On Maestro_7, profiling CPWord showed that reading Python lists of IDs took
+most of the decode time. The binding now reads integers before checking for
+event attributes. C++ caches compound column positions and indexes sustained
+BEAT notes by track and pitch. The table compares decode times in milliseconds
+against the previous 4.x implementation at `4ac8cda` on the same machine.
+
+| Tokenizer | Wheel before | Wheel after | Speedup | C++ before | C++ after | Speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| BEAT | 1.98 | 0.91 | 2.2× | 1.56 | 0.45 | 3.4× |
+| CPWord | 6.84 | 1.70 | 4.0× | 0.84 | 0.39 | 2.1× |
+| MuMIDI | 7.25 | 2.18 | 3.3× | 1.07 | 0.56 | 1.9× |
+| Octuple | 5.37 | 1.39 | 3.9× | 1.17 | 0.42 | 2.8× |

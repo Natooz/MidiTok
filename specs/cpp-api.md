@@ -346,9 +346,15 @@ CPWord emits separate bar and position rows and has no numbered bar limit.
 ### Python outputs
 
 Keep the mutable lists on full `TokSequence` objects, including slicing,
-concatenation and `dataclasses.replace`. The new `encode_ids` method returns
-the data directly. For per-track output, wrap the individual results in a
-list so tracks can have different lengths.
+concatenation and `dataclasses.replace`. The wheel keeps an independent snapshot
+of each stream's event data. First access to `sequence.events` builds and caches
+the editable list, including any compound rows. Editing IDs or labels before
+first access leaves that snapshot intact. Slicing, copying and pickling can
+also trigger event construction.
+
+The `encode_ids` method skips the snapshot and returns the data directly.
+For per-track output, wrap the individual results in a list so tracks can
+have different lengths.
 
 | Stream layout | Python `encode_ids` result for one combined stream |
 | --- | --- |

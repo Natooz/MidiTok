@@ -154,7 +154,7 @@ Score BEAT::tokens_to_score(const std::vector<TokSequence>& streams, const Progr
     std::map<Range, std::size_t> tracks;
     std::array<int, 129> occurrences{};
     // Store indices instead of pointers because appending an onset can move the notes.
-    std::map<std::pair<std::size_t, int>, std::size_t> active;
+    std::vector<std::array<std::size_t, 128>> active;
     std::size_t track = 0;
     std::int64_t bar = 0, time = 0;
     int numerator = 4, tpb = division;
@@ -191,9 +191,11 @@ Score BEAT::tokens_to_score(const std::vector<TokSequence>& streams, const Progr
                 break;
             case Kind::Program: {
                 Range key{value, occurrences[value + 1]++};
-                auto [it, inserted] = tracks.emplace(key, score.tracks.size());
-                if (inserted)
+                auto [it, inserted] = tracks.try_emplace(key, score.tracks.size());
+                if (inserted) {
                     add_decoded_track(score, value);
+                    active.emplace_back().fill(SIZE_MAX);
+                }
                 track = it->second;
                 previous.reset();
                 break;
@@ -214,18 +216,17 @@ Score BEAT::tokens_to_score(const std::vector<TokSequence>& streams, const Progr
                     intensity = tokens[ids[i + 2]].value;
                 }
                 auto& notes = score.tracks[track].notes;
-                const auto key = std::pair{track, current};
+                auto& index = active[track][current];
                 for (int step = 0; step < 4; ++step) {
                     const int at = tick(time + step * (tpb / 4));
                     const int state = code / weights[step] % 3;
                     if (state == 1) {
-                        active[key] = notes.size();
+                        index = notes.size();
                         notes.emplace_back(at, tpb / 4, current, intensity);
-                    } else if (auto it = active.find(key);
-                               state == 2 && it != active.end() && notes[it->second].end() == at) {
-                        notes[it->second].duration += tpb / 4;
+                    } else if (state == 2 && index != SIZE_MAX && notes[index].end() == at) {
+                        notes[index].duration += tpb / 4;
                     } else
-                        active.erase(key);
+                        index = SIZE_MAX;
                 }
                 break;
             }

@@ -379,6 +379,10 @@ the distinct words and the trainer's working storage.
 - [ ] Build the API documentation against the installed 4.x wheel. Both
   `docs/conf.py` and `.readthedocs.yaml` currently select the 3.x source tree.
   Check documentation and typed signatures across the public API.
-- [x] [Benchmark REMI](benchmarks/README.md) in MidiTok 3, the Python wheel and
-  standalone C++ on identical fixtures. Report parsing, conversion, encoding,
-  decoding and peak memory separately.
+- [x] [Benchmark all ten tokenizers](benchmarks/README.md) in MidiTok 3, the
+  Python wheel and standalone C++ on identical fixtures. Report parsing,
+  conversion, preprocessing, full and IDs-only encoding, decoding and peak memory.
+- [x] Profile and optimize compound and BEAT decoding. Check the resulting IDs
+  and decoded scores against the 3.x reference.
+- [x] Defer Python event construction until first access. Measure encoding
+  with and without event access and verify edits and serialization.
