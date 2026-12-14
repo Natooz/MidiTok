@@ -93,3 +93,82 @@ against the previous 4.x implementation at `4ac8cda` on the same machine.
 | CPWord | 6.84 | 1.70 | 4.0× | 0.84 | 0.39 | 2.1× |
 | MuMIDI | 7.25 | 2.18 | 3.3× | 1.07 | 0.56 | 1.9× |
 | Octuple | 5.37 | 1.39 | 3.9× | 1.17 | 0.42 | 2.8× |
+
+## Standalone C++ footprint
+
+The [REMI consumer](native/footprint.cpp) links MidiTok and Symusic 0.7.0
+statically, with Python, Rust models and ABC disabled. Its only dynamic
+dependencies on macOS 27.2.1 arm64 were libc++ and libSystem. Treat this
+as a host baseline. Measure flash and RAM on the intended device with its
+own compiler, runtime and allocator.
+
+### Binary size
+
+Apple Clang 21 and CMake 4.4.5, with linker dead stripping enabled.
+Sizes are KiB on disk. Only the executable needs to ship on this host.
+
+| Build | libmiditok.a | libsymusic.a | Executable | Stripped executable |
+|---|---:|---:|---:|---:|
+| Release (`-O3`) | 2,105.3 | 2,756.9 | 390.5 | 307.3 |
+| MinSizeRel (`-Os`) | 2,436.5 | 2,857.9 | 410.8 | 261.1 |
+
+### Peak memory
+
+Each measurement is the median peak resident set size (RSS) in MiB across
+nine fresh processes using the stripped executable. Startup used 1.73 MiB
+and REMI initialization used 1.97 MiB in both builds. REMI uses its defaults
+with only `use_programs` enabled, producing one stream. The timing benchmark
+above enables additional event types.
+
+| Build | MIDI | Notes | IDs | Read | IDs only | Full | IDs + decode | Full + decode |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Release | POP909_008 | 1,661 | 7,697 | 2.22 | 2.70 | 3.66 | 2.70 | 3.67 |
+| Release | Aicha | 6,760 | 28,999 | 2.53 | 4.16 | 7.73 | 4.27 | 7.81 |
+| Release | Maestro_7 | 20,450 | 93,899 | 3.03 | 7.39 | 18.95 | 7.58 | 19.16 |
+| MinSizeRel | POP909_008 | 1,661 | 7,697 | 2.20 | 2.67 | 3.62 | 2.69 | 3.64 |
+| MinSizeRel | Aicha | 6,760 | 28,999 | 2.55 | 4.12 | 7.72 | 4.19 | 7.80 |
+| MinSizeRel | Maestro_7 | 20,450 | 93,899 | 3.00 | 7.36 | 18.92 | 7.55 | 19.11 |
+
+Peaks include the process runtime, tokenizer, input score and all work
+through the named stage. Decoding keeps the input score and encoded stream
+alive. Both paths produced the same ID counts and recovered the original
+note counts on all three files. On Maestro_7, `encode_ids()` reduced peak RSS
+by 61% compared with `encode()` by skipping token labels and events.
+
+### Reproduce on macOS
+
+Run from the repository root with submodules initialized. Repeat with
+`config=Release`. The two builds use separate installation prefixes.
+
+```sh
+config=MinSizeRel
+dir="$PWD/build/footprint/$config"
+cmake -S . -B "$dir/lib" -DCMAKE_BUILD_TYPE="$config" \
+  -DCMAKE_DISABLE_FIND_PACKAGE_symusic=ON -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+  -DMIDITOK_BUILD_PYTHON=OFF -DMIDITOK_WITH_MODELS=OFF -DMIDITOK_WITH_ABC=OFF
+cmake --build "$dir/lib" --parallel
+cmake --install "$dir/lib" --prefix "$dir/prefix"
+cmake -S benchmarks/native -B "$dir/app" -DCMAKE_BUILD_TYPE="$config" \
+  -DCMAKE_PREFIX_PATH="$dir/prefix" -DCMAKE_EXE_LINKER_FLAGS=-Wl,-dead_strip
+cmake --build "$dir/app" --target bench_footprint
+strip -o "$dir/remi" "$dir/app/bench_footprint"
+wc -c "$dir"/prefix/lib/*.a "$dir/app/bench_footprint" "$dir/remi"
+otool -L "$dir/remi"
+
+# macOS time reports bytes. Take the median of nine process peaks.
+peak_mib() {
+  for sample in 1 2 3 4 5 6 7 8 9; do
+    /usr/bin/time -l "$dir/remi" "$@" 2>&1
+  done | awk '/maximum resident set size/ {print $1}' | sort -n | \
+    awk 'NR == 5 {printf "%.2f MiB\n", $1 / 1048576}'
+}
+peak_mib startup
+peak_mib init
+for midi in tests/MIDIs_one_track/POP909_008.mid tests/MIDIs_multitrack/Aicha.mid \
+            tests/MIDIs_one_track/Maestro_7.mid; do
+  for stage in read ids full ids-decode full-decode; do
+    printf '%s %s ' "$midi" "$stage"
+    peak_mib "$stage" "$midi"
+  done
+done
+```
