@@ -2,6 +2,7 @@
 
 import ast
 import hashlib
+import inspect
 import pickle
 import pydoc
 from dataclasses import replace
@@ -215,7 +216,8 @@ def test_installed_api() -> None:
                 scopes.append((runtime, definition))
             description = ast.get_docstring(definition)
             assert description, definition.name
-            assert description in runtime.__doc__
+            # Match ast.get_docstring's indentation cleanup on older Python versions.
+            assert description in inspect.cleandoc(runtime.__doc__)
             help_text = pydoc.render_doc(runtime)
             assert " ".join(description.split()) in " ".join(help_text.split())
 
