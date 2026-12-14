@@ -2,9 +2,11 @@
 
 import ast
 import hashlib
+import pickle
 import pydoc
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -56,6 +58,42 @@ def test_two_bars() -> None:
     assert ids[0] == 4
     assert score.tracks[0].notes[1].time == 2160
     assert tokenizer.decode(ids).tpq == 2
+
+
+def test_deferred_events() -> None:
+    """Keep edits independent of the source and build each event only once."""
+    tokenizer = REMI(TokenizerConfig(use_programs=True))
+    score = Score(
+        tpq=480, tracks=[Track(notes=[Note(0, 480, 60, 64), Note(480, 480, 60, 64)])]
+    )
+    with patch.object(miditok, "Event", wraps=Event) as constructor:
+        sequence = tokenizer.encode(score)
+        assert isinstance(sequence, TokSequence)
+        labels = sequence.tokens.copy()
+        assert tokenizer.decode(sequence).tracks[0].notes[0].pitch == 60
+        sequence.ids.clear()
+        sequence.tokens.clear()
+        del score, tokenizer
+        constructor.assert_not_called()
+
+        events = sequence.events
+        assert [str(event) for event in events] == labels
+        assert sequence.events is events
+        assert constructor.call_count == len(labels)
+        pitches = [e for e in events if isinstance(e, Event) and e.type_ == "Pitch"]
+        pitches[0].value = 61
+        assert pitches[1].value == 60
+        assert sequence.events[labels.index("Pitch_60")] == pitches[0]
+
+
+def test_pickle_before_event_access() -> None:
+    """A fresh sequence can cross process boundaries without its native callback."""
+    score = Score(tpq=480, tracks=[Track(notes=[Note(0, 480, 60, 64)])])
+    sequence = REMI(TokenizerConfig(use_programs=True)).encode(score)
+    assert isinstance(sequence, TokSequence)
+    restored = pickle.loads(pickle.dumps(sequence))  # noqa: S301
+    assert restored.events == sequence.events
+    assert restored.events is not sequence.events
 
 
 def test_repeated_pitches() -> None:

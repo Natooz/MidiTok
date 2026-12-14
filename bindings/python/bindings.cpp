@@ -127,17 +127,32 @@ nb::object id_array(TokSequence& stream) {
     return IdArray(data->data(), {data->size()}, owner).cast();
 }
 
-nb::list python_events(const std::vector<Event>& events) {
-    auto event = nb::module_::import_("miditok").attr("Event");
+/// Build editable events directly in their final flat or fixed-width lists.
+nb::list python_events(const auto& events, std::size_t width = 1) {
+    // Resolve the constructor once instead of calling the module accessor per event.
+    nb::object event = nb::module_::import_("miditok").attr("Event");
     nb::list result;
-    for (const auto& e : events)
-        result.append(event(e.type_, e.value, e.time, e.program, e.desc));
+    nb::list row = result;
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        if (width > 1 && i % width == 0) {
+            row = nb::list();
+            result.append(row);
+        }
+        const auto& e = events[i];
+        row.append(event(e.type_, e.value, e.time, e.program, e.desc));
+    }
     return result;
 }
 nb::object python_streams(const Streams& streams, bool combined) {
     auto module = nb::module_::import_("miditok");
     auto sequence = module.attr("TokSequence");
-    auto event = module.attr("Event");
+    // Keep an independent snapshot even if callers edit the IDs or token labels.
+    struct EventArgs {
+        nb::object type_, value;
+        int time;
+        std::optional<int> program;
+        nb::object desc;
+    };
     // Reuse immutable label data across occurrences, keeping each Event independently editable.
     struct Label {
         nb::object text, type, value;
@@ -145,8 +160,12 @@ nb::object python_streams(const Streams& streams, bool combined) {
     std::unordered_map<std::string_view, Label> labels;
     nb::list output;
     for (const auto& stream : streams) {
-        nb::list tokens, events;
-        if (stream.events.size() == stream.tokens.size()) {
+        nb::list tokens;
+        nb::object events;
+        if (stream.width && !stream.events.empty() &&
+            stream.events.size() == stream.tokens.size()) {
+            std::vector<EventArgs> args;
+            args.reserve(stream.events.size());
             for (std::size_t i = 0; i < stream.events.size(); ++i) {
                 const auto& e = stream.events[i];
                 auto [it, inserted] = labels.try_emplace(stream.tokens[i]);
@@ -154,15 +173,18 @@ nb::object python_streams(const Streams& streams, bool combined) {
                 if (inserted)
                     label = {nb::cast(stream.tokens[i]), nb::cast(e.type_), nb::cast(e.value)};
                 tokens.append(label.text);
-                events.append(event(label.type, label.value, e.time, e.program, e.desc));
+                args.emplace_back(label.type, label.value, e.time, e.program, nb::cast(e.desc));
             }
+            events = nb::cpp_function([args = std::move(args), width = stream.width] {
+                return python_events(args, width);
+            });
         } else {
             tokens = nb::cast<nb::list>(nb::cast(stream.tokens));
-            events = python_events(stream.events);
+            events = rows(stream, python_events(stream.events));
         }
         output.append(sequence(
             "ids"_a = python_ids(stream), "tokens"_a = rows(stream, tokens),
-            "events"_a = rows(stream, events), "_ticks_bars"_a = stream.ticks_bars,
+            "events"_a = events, "_ticks_bars"_a = stream.ticks_bars,
             "_ticks_beats"_a = stream.ticks_beats, "are_ids_encoded"_a = stream.are_ids_encoded));
     }
     // MMM can also save and reload multiple separate streams.
@@ -293,23 +315,28 @@ Streams read_streams(const MusicTokenizer& tokenizer, nb::object tokens, bool ti
             }
             if (nb::hasattr(ids, "tolist"))
                 ids = ids.attr("tolist")();
-            if (!width)
+            stream.ids.reserve(nb::len(ids) * tokenizer.num_vocabs());
+            if (!width) {
+                stream.row_offsets.reserve(nb::len(ids) + 1);
                 stream.row_offsets.push_back(0);
+            }
             for (auto row : nb::iter(ids)) {
                 if (width ? nb::len(row) != width
                           : nb::len(row) < 3 || nb::len(row) > tokenizer.num_vocabs())
                     throw nb::value_error("Unexpected compound row width");
                 std::size_t col = 0;
-                for (auto value : nb::iter(row)) {
-                    if (nb::isinstance<nb::str>(value) || nb::hasattr(value, "type_"))
+                auto values =
+                    nb::isinstance<nb::list>(row) ? nb::borrow<nb::list>(row) : nb::list(row);
+                for (nb::handle value : values) {
+                    // Integer model outputs need no Python attribute lookup.
+                    TokenId id;
+                    if (nb::try_cast(value, id))
+                        stream.ids.push_back(id);
+                    else if (nb::isinstance<nb::str>(value) || nb::hasattr(value, "type_"))
                         stream.ids.push_back(
                             tokenizer.token_to_id(nb::cast<std::string>(nb::str(value)), col));
-                    else {
-                        TokenId id;
-                        if (!nb::try_cast(value, id))
-                            throw nb::type_error("Expected unsigned IDs or token labels in each row");
-                        stream.ids.push_back(id);
-                    }
+                    else
+                        throw nb::type_error("Expected unsigned IDs or token labels in each row");
                     ++col;
                 }
                 if (!width)

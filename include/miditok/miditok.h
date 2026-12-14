@@ -776,6 +776,9 @@ class CompoundTokenizer : public MusicTokenizer {
     Format format;
     int max_bars;
     TokenId bar{}, position{}, bar_encoding{}, position_encoding{}, ignore{}, family{};
+    // Cache the optional field positions once, alongside the public name-to-index map.
+    std::size_t meter_col{}, rest_col{}, tempo_col{}, program_col{}, velocity_col{},
+        duration_col{}, chord_col{};
 };
 
 /// Group metric and note events into fixed-width rows with unused fields marked Ignore.

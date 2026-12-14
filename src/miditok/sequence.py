@@ -55,8 +55,8 @@ class TokSequence:
     A ``TokSequence`` can represent tokens by their several forms:
     * tokens (list of str): tokens as sequence of strings;
     * ids (list of int), these are the one to be fed to models;
-    * events (list of Event): Event objects that can carry time or other information
-    useful for debugging;
+    * events (list of Event): editable events with timing and debug information.
+      Native encodings build this list on first access and retain subsequent edits.
     * bytes (str): ids are converted into unique bytes, all joined together in a single
     string. This is used internally by MidiTok for the tokenizer's model (BPE, Unigram,
     WordPiece).
@@ -76,6 +76,17 @@ class TokSequence:
     _ticks_bars: list[int] = field(default_factory=list)  # slice/add not handled
     _ticks_beats: list[int] = field(default_factory=list)  # slice/add not handled
     _ids_decoded: list[int | list[int]] = field(default_factory=list)
+
+    def __getattribute__(self, name: str) -> object:
+        """Expand the native event snapshot once, preserving ordinary list access."""
+        value = object.__getattribute__(self, name)
+        if name == "events" and callable(value):
+            self.events = value = value()
+        return value
+
+    def __getstate__(self) -> dict[str, object]:
+        """Materialize events before copying or pickling the sequence."""
+        return {**vars(self), "events": self.events}
 
     def split_per_bars(self) -> list[TokSequence]:
         """

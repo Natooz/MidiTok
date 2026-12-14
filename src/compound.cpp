@@ -102,6 +102,7 @@ void CompoundTokenizer::create_base_vocabulary() {
             for (auto id : type_ids.at(type))
                 add_to_vocab(labels[id], index);
         }
+        return index;
     };
     if (cp) {
         field({"Family"});
@@ -115,7 +116,7 @@ void CompoundTokenizer::create_base_vocabulary() {
         field({"BarPosEnc"});
         field({"PositionPosEnc"});
         if (settings.use_tempos)
-            field({"Tempo"});
+            tempo_col = field({"Tempo"});
     } else {
         if (settings.use_pitchdrum_tokens)
             field({"Pitch", "PitchDrum"});
@@ -128,20 +129,20 @@ void CompoundTokenizer::create_base_vocabulary() {
         }
     }
     if (settings.use_velocities)
-        field({"Velocity"});
+        velocity_col = field({"Velocity"});
     if (!settings.use_note_duration_programs.empty())
-        field({"Duration"});
+        duration_col = field({"Duration"});
     if (!variable_width) {
         if (settings.use_programs)
-            field({"Program"});
+            program_col = field({"Program"});
         if (settings.use_chords)
-            field({"Chord"});
+            chord_col = field({"Chord"});
         if (settings.use_rests)
-            field({"Rest"});
+            rest_col = field({"Rest"});
         if (settings.use_tempos)
-            field({"Tempo"});
+            tempo_col = field({"Tempo"});
         if (settings.use_time_signatures)
-            field({"TimeSig"});
+            meter_col = field({"TimeSig"});
     }
 }
 
@@ -205,10 +206,12 @@ void MusicTokenizer::pack_rows(TokSequence& stream, const Events& events, bool i
 
 Events CompoundTokenizer::add_time_events(const Events& input, int tpq) const {
     Events result;
-    result.reserve(input.size() * 2);
     const auto& c = settings;
     const bool cp = format == Format::CPWord;
     const int note_fields = int(c.use_velocities) + int(!c.use_note_duration_programs.empty());
+    // Each note expands to a full row. CPWord and MuMIDI also insert metric rows.
+    const auto notes = input.size() / (1 + note_fields + int(c.use_programs));
+    result.reserve(notes * fields.size() * (format == Format::Octuple ? 1 : 2));
     int step = tpq / positions_per_beat;
     if (step <= 0)
         throw std::invalid_argument("Invalid preprocessed resolution");
@@ -249,7 +252,7 @@ Events CompoundTokenizer::add_time_events(const Events& input, int tpq) const {
                 int cursor = last_end;
                 append_time(gaps, cursor, time, step, rests, rest);
                 for (auto gap : gaps)
-                    cp_row(gap.time)[field_indices.at("Rest")] = gap;
+                    cp_row(gap.time)[rest_col] = gap;
                 emitted_bar =
                     std::max(emitted_bar, int(meter_bar + (cursor - meter_start) / length));
             }
@@ -258,16 +261,16 @@ Events CompoundTokenizer::add_time_events(const Events& input, int tpq) const {
                 auto row = cp_row(tick(meter_start + (emitted_bar - meter_bar) * length));
                 row[1].id = bar;
                 if (c.use_time_signatures)
-                    row[field_indices.at("TimeSig")].id =
+                    row[meter_col].id =
                         kind == Kind::Meter && emitted_bar == bar_index ? event.id : current_meter;
             }
             if (kind != Kind::Meter) {
                 auto row = cp_row(time);
                 row[1].id = position + pos;
                 if (kind == Kind::Chord)
-                    row[field_indices.at("Chord")].id = event.id;
+                    row[chord_col].id = event.id;
                 if (c.use_tempos)
-                    row[field_indices.at("Tempo")].id = current_tempo;
+                    row[tempo_col].id = current_tempo;
                 previous = time;
             }
         }
@@ -291,7 +294,7 @@ Events CompoundTokenizer::add_time_events(const Events& input, int tpq) const {
             for (int k = 1; k <= note_fields; ++k)
                 row[2 + k].id = input[i + k].id;
             if (c.use_programs)
-                row[field_indices.at("Program")].id = program_ids.at(event.program + 1);
+                row[program_col].id = program_ids.at(event.program + 1);
         } else if (variable_width) {
             // MuMIDI carries both positional embeddings on every row.
             auto emit = [&](TokenId id, int index, int offset) {

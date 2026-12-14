@@ -52,8 +52,7 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
 
             // Advance the bar on the old grid before applying a meter change.
             if (octuple || metric.kind == Kind::Bar) {
-                auto meter =
-                    c.use_time_signatures ? get(field_indices.at("TimeSig")) : Token{Kind::Other};
+                auto meter = c.use_time_signatures ? get(meter_col) : Token{Kind::Other};
                 auto length = std::int64_t(beats) * positions_per_beat * step;
                 if (octuple) {
                     if (!note || get(1).kind != Kind::Position || get(2).kind != Kind::Bar)
@@ -79,7 +78,7 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
                 bar_index = std::max(0, bar_index);
                 time = start + std::int64_t(octuple ? get(1).value : metric.value) * step;
             } else if (cp && !note && c.use_rests) {
-                const auto gap = get(field_indices.at("Rest"));
+                const auto gap = get(rest_col);
                 if (gap.kind == Kind::Rest) {
                     time = std::max(last_end, time) + std::int64_t(gap.value) * step;
                     const auto length = std::int64_t(beats) * positions_per_beat * step;
@@ -90,7 +89,7 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
             }
             const int now = tick(time);
             if (s == 0 && c.use_tempos && (!cp || metric.kind == Kind::Position)) {
-                const auto bpm = get(field_indices.at("Tempo"));
+                const auto bpm = get(tempo_col);
                 if (bpm.kind == Kind::Tempo) {
                     const double qpm = tempos[bpm.value];
                     if (variable_width) {
@@ -112,27 +111,27 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
             if (pitch_token.kind != Kind::Pitch && pitch_token.kind != Kind::Drum)
                 continue;
             if (!variable_width && c.use_programs && (one_token_stream() || programs.empty())) {
-                auto instrument = get(field_indices.at("Program"));
+                auto instrument = get(program_col);
                 if (instrument.kind != Kind::Program)
                     continue;
                 program = instrument.value;
             }
             int intensity = 100;
             if (c.use_velocities) {
-                auto vel = get(field_indices.at("Velocity"));
+                auto vel = get(velocity_col);
                 if (vel.kind != Kind::Velocity)
                     continue;
                 intensity = vel.value;
             }
             int length = int(c.default_note_duration * positions_per_beat * step);
             if (durations_enabled) {
-                auto dur = get(field_indices.at("Duration"));
+                auto dur = get(duration_col);
                 if (dur.kind != Kind::Duration)
                     continue;
                 length = dur.value * step;
             }
             auto [it, inserted] =
-                tracks.emplace(one_token_stream() ? program : 0, score.tracks.size());
+                tracks.try_emplace(one_token_stream() ? program : 0, score.tracks.size());
             if (inserted)
                 add_decoded_track(score, program);
             score.tracks[it->second].notes.emplace_back(now, length, pitch_token.value, intensity);
@@ -175,7 +174,7 @@ double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
         }
         std::size_t main = cp ? (note ? 2 : 1) : 0;
         if (cp && !note && get(1).kind == Kind::Other && settings.use_rests)
-            main = field_indices.at("Rest");
+            main = rest_col;
         const auto event = get(main);
         if (format == Format::Octuple) {
             const int bar_id = get(2).value, pos = get(1).value;
@@ -207,14 +206,14 @@ double CompoundTokenizer::tokens_errors(const TokSequence& input) const {
         }
         if (note) {
             if (settings.use_programs && !variable_width) {
-                const auto instrument = get(field_indices.at("Program"));
+                const auto instrument = get(program_col);
                 invalid |= instrument.kind != Kind::Program;
                 program = instrument.value;
             }
             if (settings.use_velocities)
-                invalid |= get(field_indices.at("Velocity")).kind != Kind::Velocity;
+                invalid |= get(velocity_col).kind != Kind::Velocity;
             if (!settings.use_note_duration_programs.empty())
-                invalid |= get(field_indices.at("Duration")).kind != Kind::Duration;
+                invalid |= get(duration_col).kind != Kind::Duration;
             if (!invalid && settings.remove_duplicated_notes &&
                 !pitches.emplace(program, event.value).second)
                 invalid = true;
