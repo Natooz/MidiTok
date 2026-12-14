@@ -414,8 +414,8 @@ python -m sphinx -W -E -b html docs docs/_build/html
 - [x] Build macOS arm64 wheels from the sdist for Python 3.10 through 3.15.
   Each passed the 133 native tests and 6,731 compatibility cases, including
   the two PyTorch multiprocessing cases rerun with shared memory access.
-- [ ] Confirm the expanded [CI matrix](.github/workflows/test.yml) passes
-  on all three platforms. Keep the 3.x comparison on Linux with Python 3.14.
+- [x] Confirm the expanded [CI matrix](.github/workflows/test.yml) passes
+  on all three platforms.
 - [x] Exercise installed C++ consumers on macOS with the base build (12 tests),
   ABC only (15), models only (15) and both features (18).
 - [x] Validate the sdist and six macOS wheels with Twine. Check clean runtime
@@ -443,8 +443,10 @@ python -m sphinx -W -E -b html docs docs/_build/html
 - [ ] Benchmark serial and parallel dataset tokenization on the same corpus.
 - [ ] Compare BPE, Unigram and WordPiece training time and peak memory
   against 3.x using matching inputs and trainer settings.
-- [ ] Measure standalone binary size and memory use for embedded applications,
-  starting with the C++-only base build.
+- [x] Measure [standalone binary size and peak memory](benchmarks/README.md#standalone-c-footprint)
+  for the C++-only base build. On macOS arm64, the stripped MinSizeRel
+  REMI executable was 261 KiB. Peak RSS for IDs-only encoding ranged from
+  2.67 to 7.36 MiB across the three fixtures.
 
 ### Final cleanup
 
