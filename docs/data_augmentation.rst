@@ -24,6 +24,10 @@ its recommended range. Set ``restrict_on_program_tessitura=False`` to allow
 the full MIDI pitch range from 0 to 127. By default, each shift produces a
 separate variant. Set ``all_offset_combinations=True`` to also combine shifts.
 
-.. automodule:: miditok.data_augmentation
-    :members:
-    :imported-members:
+.. py:module:: miditok.data_augmentation
+
+.. autofunction:: augment_dataset
+
+.. autofunction:: augment_score
+
+.. autofunction:: augment_score_multiple_offsets

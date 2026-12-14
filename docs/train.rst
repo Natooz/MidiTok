@@ -38,22 +38,14 @@ Training a tokenizer to learn new tokens that represent combinations of basic to
 Basic and learned tokens
 ------------------------
 
-A tokenizer features an **base vocabulary**, which contains the tokens representing each note attributes, tempos, times etc. This base vocabulary is created from the values you set in the tokenizer's config (e.g. list of pitches, velocities...). They can be seen as the equivalent of the characters (or bytes) for text, and the base vocabulary to the initial alphabet.
+The configuration defines a base vocabulary of labels, such as
+``Pitch_58`` and ``Position_4``. Each has a base ID and a corresponding
+Unicode symbol. The Rust Tokenizers engine learns pieces from sequences
+of these symbols.
 
-To train a tokenizer, MidiTok is backed by the Hugging Face `🤗tokenizers <https://github.com/huggingface/tokenizers>`_ Rust library allowing super-fast training and encoding. Thus, internally MidiTok represents basic tokens (from the base vocab) as characters (bytes). Essentially, a token will have three unique forms:
-
-* The text describing the token itself, e.g. ``Pitch_58``, ``Position_4`` ...;
-* An id as an integer, that will be fed to the model, e.g. ``65``. It corresponds to the index of the token in the vocabulary;
-* A byte form, as a character or succession of characters, e.g. ``a`` or any `unicode character <https://en.wikipedia.org/wiki/List_of_Unicode_characters>`_ starting from the 33rd one (0x21).
-
-A learned token will be represented by the succession of the unique characters of the base tokens it represent. You can access to several vocabularies to get the equivalents forms of tokens:
-
-* ``vocab``: the base vocabulary, mapping token descriptions to their ids;
-* ``vocab_model``: the vocabulary with learned tokens, mapping byte forms to their integer id;
-* ``_vocab_base_byte_to_token``: mapping the base token byte forms to their string forms;
-* ``_vocab_base_id_to_byte``: mapping the base token ids (integers) to their byte forms;
-* ``_vocab_bpe_bytes_to_tokens``: mapping the byte forms of the complete vocab to their string forms, as a list of string;
-
+Use ``vocab`` to look up base IDs and ``vocab_model`` for learned IDs.
+Call ``decode_token_ids(sequence)`` to expand learned IDs in place before
+interpreting them as individual base tokens.
 
 Tokenizer models
 ------------------------
@@ -142,26 +134,21 @@ distinct words, and the model's training algorithm.
 Training example
 ------------------------
 
-..  code-block:: python
+The :doc:`Python quickstart <examples>` trains BPE on a MIDI file.
+For an in-memory corpus, yield one base sequence at a time. This example
+keeps the original timing information for bar and beat splits.
 
-    from pathlib import Path
+.. testcode::
+
     from miditok import REMI, TokenizerConfig
+    from symusic import Note, Score, Track
 
     tokenizer = REMI(TokenizerConfig(use_programs=True))
-    paths_midis = list(Path("path", "to", "midis").glob('**/*.mid'))
-
-    # Learns the vocabulary with BPE
-    # Ids are split per bars by default
-    tokenizer.train(
-        vocab_size=30000,
-        model="BPE",
-        files_paths=paths_midis,
-    )
-
-    # Tokenize a MIDI file
-    tokens = tokenizer(paths_midis[0])
-    # Expand learned IDs to base IDs in place
-    tokenizer.decode_token_ids(tokens)
+    notes = [Note(i * 480, 480, 60 + i % 4, 80) for i in range(16)]
+    scores = [Score(tpq=480, tracks=[Track(notes=notes)])]
+    samples = (tokenizer.encode(score, encode_ids=False) for score in scores)
+    tokenizer.train(len(tokenizer) + 8, "BPE", iterator=samples, min_frequency=2)
+    assert tokenizer.is_trained
 
 Methods
 ------------------------
@@ -170,11 +157,14 @@ A tokenizer can be trained with the :py:func:`miditok.MusicTokenizer.train` meth
 
 Trained tokenizers can be saved and loaded back (:ref:`Save / Load a tokenizer`).
 
-.. autofunction:: miditok.MusicTokenizer.train
+.. automethod:: miditok.MusicTokenizer.train
     :noindex:
 
-.. autofunction:: miditok.MusicTokenizer.encode_token_ids
+.. automethod:: miditok.MusicTokenizer.encode_token_ids
     :noindex:
 
-.. autofunction:: miditok.MusicTokenizer.decode_token_ids
+.. automethod:: miditok.MusicTokenizer.decode_token_ids
     :noindex:
+
+.. autoclass:: miditok.TokTrainingIterator
+    :members:

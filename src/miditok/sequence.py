@@ -11,18 +11,14 @@ if TYPE_CHECKING:
 
 @dataclass
 class Event:
-    r"""
-    Event class, representing a token and its characteristics.
+    """
+    A token with a tick time, optional program and debug information.
 
-    The type corresponds to the token type (e.g. *Pitch*, *Position*...) and its value.
-    These two attributes are used to build its string representation (``__str__``),
-    used in the Vocabulary class to map an event to its corresponding token.
-    This class is mainly used during tokenization when the tokens / events have
-    to be sorted by time.
+    The label combines the type and value, for example ``Pitch_60``.
     """
 
     type_: str
-    value: str | int
+    value: str | int | float
     time: int = -1
     program: int | None = 0
     desc: str | int = 0
@@ -49,23 +45,17 @@ class Event:
 
 @dataclass
 class TokSequence:
-    r"""
-    Sequence of token.
+    """
+    One stream of flat tokens or compound rows.
 
-    A ``TokSequence`` can represent tokens by their several forms:
-    * tokens (list of str): tokens as sequence of strings;
-    * ids (list of int), these are the one to be fed to models;
-    * events (list of Event): editable events with timing and debug information.
+    * ``tokens`` holds base token labels.
+    * ``ids`` holds integer IDs. When ``are_ids_encoded`` is true these are
+      learned IDs and can be shorter than the base token sequence.
+    * ``events`` holds editable events with tick times and debug information.
       Native encodings build this list on first access and retain subsequent edits.
-    * bytes (str): ids are converted into unique bytes, all joined together in a single
-    string. This is used internally by MidiTok for the tokenizer's model (BPE, Unigram,
-    WordPiece).
+    * ``bytes`` holds the symbol string used for model training and encoding.
 
-    Bytes are used internally by MidiTok for Byte Pair Encoding.
-    The ``are_ids_encoded`` attribute tells if ``ids`` is encoded.
-
-    :py:meth:`miditok.MusicTokenizer.complete_sequence` can be used to complete the
-    non-initialized attributes.
+    Use :meth:`miditok.MusicTokenizer.complete_sequence` to fill missing IDs or labels.
     """
 
     tokens: list[str | list[str]] = field(default_factory=list)
