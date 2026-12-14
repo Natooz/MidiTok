@@ -263,10 +263,8 @@ With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,731
 compatibility cases and 130 native Python API tests. The four skips cover
 the live Hub round trip and three unsplit WordPiece cases.
 
-- [ ] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
-  This writes to the private `Natooz/MidiTok-tests` repository.
-- [ ] Verify all supported OS and Python combinations on CI. Keep the 3.x
-  comparison on Linux with Python 3.14 during the port.
+Track the live Hub test and cross-platform CI runs under
+[Release readiness](#release-readiness).
 
 ## Feature parity
 
@@ -373,12 +371,36 @@ the distinct words and the trainer's working storage.
 
 ## Release checks
 
-- [ ] Run the original pytest scenarios against installed wheels on Linux,
-  macOS and Windows, retaining Python 3.10 support. Account for all changed
-  cases and skips. Exercise native consumers with each optional feature.
-- [ ] Build the API documentation against the installed 4.x wheel. Both
-  `docs/conf.py` and `.readthedocs.yaml` currently select the 3.x source tree.
-  Check documentation and typed signatures across the public API.
+### Documentation and IDE support
+
+- [ ] Update [Sphinx](docs/conf.py) to build the API documentation against
+  the installed 4.x wheel. Remove the 3.x source path and resolve build warnings.
+- [ ] Update [Read the Docs](.readthedocs.yaml) to install the 4.x package
+  and documentation dependencies. Verify the hosted build.
+- [ ] Audit C++ docstrings, Python signatures and generated `.pyi` files
+  across the public API. Check IDE completion and hover text against `help()`.
+- [ ] Document `encode_ids()`, lazy event creation, model training and
+  tokenizer customization with runnable Python examples.
+- [ ] Write a standalone C++ getting-started guide covering CMake setup,
+  MIDI encoding and decoding, and optional model and ABC support.
+- [ ] Write a 3.x to 4.x migration guide covering Symusic 0.7, Python API
+  changes and the incompatible config, tokenizer and token file formats.
+
+### Release readiness
+
+- [ ] Verify builds and run the original pytest scenarios against installed
+  wheels on Linux, macOS and Windows for all supported Python versions,
+  including 3.10. Account for changed cases and skips. Keep the 3.x comparison
+  on Linux with Python 3.14 during the port.
+- [ ] Exercise standalone C++ consumers with each optional feature.
+- [ ] Validate the [PyPI publishing workflow](.github/workflows/publish-pypi.yml).
+  Check wheel dependencies and test installation in clean environments.
+- [ ] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
+  This writes to the private `Natooz/MidiTok-tests` repository.
+- [ ] Confirm Symusic 0.7 or newer is available on PyPI before publishing the alpha.
+
+### Performance
+
 - [x] [Benchmark all ten tokenizers](benchmarks/README.md) in MidiTok 3, the
   Python wheel and standalone C++ on identical fixtures. Report parsing,
   conversion, preprocessing, full and IDs-only encoding, decoding and peak memory.
@@ -386,3 +408,18 @@ the distinct words and the trainer's working storage.
   and decoded scores against the 3.x reference.
 - [x] Defer Python event construction until first access. Measure encoding
   with and without event access and verify edits and serialization.
+- [ ] Investigate the MIDI parsing slowdown observed with Symusic 0.7
+  using the same fixtures as the 0.6 baseline.
+- [ ] Benchmark serial and parallel dataset tokenization on the same corpus.
+- [ ] Compare BPE, Unigram and WordPiece training time and peak memory
+  against 3.x using matching inputs and trainer settings.
+- [ ] Measure standalone binary size and memory use for embedded applications,
+  starting with the C++-only base build.
+
+### Final cleanup
+
+- [ ] Once compatibility is established, remove the legacy Python tokenizer
+  implementations and retain the shared regression cases.
+- [ ] Remove obsolete dependencies and temporary porting infrastructure,
+  including CI steps that depend on the 3.x source tree.
+- [ ] Update the README, installation instructions and examples for 4.x.

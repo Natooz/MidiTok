@@ -65,8 +65,9 @@ void PerTok::create_base_vocabulary() {
         const double limit = timing.max_microtiming_shift * tpq;
         const double step = 2 * limit / timing.num_microtiming_bins;
         for (std::int64_t i = 0; i <= timing.num_microtiming_bins; ++i) {
-            // Round the product separately, as NumPy does before subtracting the limit.
-            const double distance = i * step;
+            // Force NumPy's intermediate rounding. A fused multiply-subtract can
+            // land just below an integer and move the bin down by one tick.
+            const volatile double distance = i * step;
             int value =
                 int(std::floor(i == timing.num_microtiming_bins ? limit : distance - limit));
             offsets.push_back(value);
