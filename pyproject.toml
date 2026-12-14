@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.10", "nanobind>=3.1", "nlohmann-json>=3.12"]
+requires = ["scikit-build-core>=0.10", "nanobind>=3.1"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -47,17 +47,46 @@ hub = ["huggingface_hub>=0.21"]
 
 [tool.scikit-build]
 wheel.packages = []
+wheel.license-files = [
+    "LICENSE",
+    "3rdparty/json/LICENSE.MIT",
+    "3rdparty/symusic/LICENSE",
+    "3rdparty/symusic/3rdparty/fmt/LICENSE",
+    "3rdparty/symusic/3rdparty/minimidi/LICENSE",
+]
 cmake.define.MIDITOK_BUILD_PYTHON = "ON"
 cmake.define.MIDITOK_WITH_MODELS = "ON"
-sdist.include = ["tests/MIDIs_one_track/POP909_008.mid"]
+# Ship only the native dependency sources needed to build from the archive.
+sdist.include = [
+    "tests/MIDIs_one_track/POP909_008.mid",
+    "3rdparty/json/LICENSE.MIT",
+    "3rdparty/json/single_include/nlohmann/json.hpp",
+    "3rdparty/symusic/CMakeLists.txt",
+    "3rdparty/symusic/LICENSE",
+    "3rdparty/symusic/bindings/python/python/symusic/__init__.py",
+    "3rdparty/symusic/cmake/**",
+    "3rdparty/symusic/include/**",
+    "3rdparty/symusic/src/**",
+    "3rdparty/symusic/3rdparty/fmt/CMakeLists.txt",
+    "3rdparty/symusic/3rdparty/fmt/ChangeLog.md",
+    "3rdparty/symusic/3rdparty/fmt/LICENSE",
+    "3rdparty/symusic/3rdparty/fmt/README.md",
+    "3rdparty/symusic/3rdparty/fmt/include/**",
+    "3rdparty/symusic/3rdparty/fmt/src/**",
+    "3rdparty/symusic/3rdparty/fmt/support/cmake/**",
+    "3rdparty/symusic/3rdparty/minimidi/CMakeLists.txt",
+    "3rdparty/symusic/3rdparty/minimidi/LICENSE",
+    "3rdparty/symusic/3rdparty/minimidi/include/**",
+]
 sdist.exclude = [
     "uv.lock", "src/uv.lock", "build/**", "tests/MIDIs*/**", "tests/abc_files/**",
-    "colab-notebooks/**", "benchmarks/**",
+    "colab-notebooks/**", "benchmarks/**", "3rdparty/**",
 ]
 
 # Use the same native and Python Symusic revision until 0.7 is on PyPI.
 [tool.uv.sources]
-symusic = { git = "https://github.com/Yikai-Liao/symusic.git", rev = "496fca49e8244cd92d06c62f16719bad51a9bd36" }
+symusic = { path = "3rdparty/symusic" }
+symusic-abc = { path = "3rdparty/symusic/packages/symusic-abc" }
 
 [dependency-groups]
 # Tools used to run checks locally, mirroring what the CI workflows enforce.
@@ -106,7 +135,7 @@ omit = [
 
 [tool.ruff]
 target-version = "py314"
-exclude = ["colab-notebooks"]
+exclude = ["colab-notebooks", "3rdparty"]
 
 [tool.ruff.lint]
 extend-select = [

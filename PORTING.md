@@ -24,22 +24,32 @@ do not support subword training.
 Use the separate 3.x project under `src/` for the reference tests.
 The new JSON artifacts require MidiTok 4.
 
+Initialize the pinned dependencies before building from a Git checkout.
+
+```sh
+git submodule update --init --recursive
+```
+
+The Python source distribution includes the required C++ sources and headers.
+Building a wheel from it requires no Git checkout. Python build dependencies
+and Rust crates must still be available locally or downloaded.
+
 ### Standalone C++
 
-Use a C++20 compiler and CMake 3.21 or newer. These commands use the sibling
-Symusic 0.7 checkout with its submodules initialized. Omit the source override
-to let CMake find an installed Symusic package or fetch the pinned commit.
-The default build requires no Python, Doxygen, Rust or ABC tools. CMake
-locates the nlohmann/json headers or downloads them. For offline builds pass
-`-DNLOHMANN_JSON_INCLUDE_DIR=/path/to/include` when configuring both the
-library and the C++ tests.
+Use a C++20 compiler and CMake 3.21 or newer. The default build requires
+no Python, Doxygen, Rust or ABC tools. CMake reuses existing targets and
+installed dependencies, then checks `3rdparty/symusic` and `3rdparty/json`.
+It can fetch missing sources unless `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`
+is set. To work on a separate Symusic checkout, pass
+`-DFETCHCONTENT_SOURCE_DIR_SYMUSIC="$PWD/../symusic"`. To supply JSON headers,
+pass `-DNLOHMANN_JSON_INCLUDE_DIR=/path/to/include` to both CMake projects.
+
 Add `-DMIDITOK_WITH_MODELS=ON` to enable BPE, Unigram and WordPiece with
 Hugging Face Tokenizers. This build requires a stable Rust toolchain and
 Cargo. The installed CMake target links the model library automatically.
 
 ```sh
-cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release \
-  -DFETCHCONTENT_SOURCE_DIR_SYMUSIC="$PWD/../symusic"
+cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
 cmake --build build/native --config Release --parallel
 cmake --install build/native --config Release --prefix build/prefix
 cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release \
@@ -59,7 +69,7 @@ the libuv development package (CMake target `libuv::uv` or pkg-config
 available before running CTest or an application that uses ABC.
 
 ```sh
-cmake -S ../symusic/packages/symusic-abc -B build/abc -DCMAKE_BUILD_TYPE=Release
+cmake -S 3rdparty/symusic/packages/symusic-abc -B build/abc -DCMAKE_BUILD_TYPE=Release
 cmake --build build/abc --config Release
 cmake --install build/abc --config Release --prefix build/abc-tools
 export MIDITOK_ABC_BIN="$PWD/build/abc-tools/bin"
@@ -80,8 +90,8 @@ Symusic checkout while version 0.7 is unavailable on PyPI.
 ```sh
 uv venv build/venv
 source build/venv/bin/activate
-uv pip install build ty ../symusic ../symusic/packages/symusic-abc
-python -m build -Ccmake.define.FETCHCONTENT_SOURCE_DIR_SYMUSIC="$PWD/../symusic"
+uv pip install build ty ./3rdparty/symusic ./3rdparty/symusic/packages/symusic-abc
+python -m build -Ccmake.define.FETCHCONTENT_FULLY_DISCONNECTED=ON
 uv pip install "$(echo dist/miditok-4.0.0a1-*.whl)[tests]"
 python -m pytest
 ty check --python "$VIRTUAL_ENV"
