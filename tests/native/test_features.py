@@ -230,6 +230,14 @@ def test_pertok_bins_and_program_header() -> None:
     assert tokenizer.tokens_errors(tracks[0]) == 0
 
 
+def test_pertok_empty_training_file() -> None:
+    """A MIDI file without notes cannot train a PerTok model on its own."""
+    tokenizer = PerTok(TokenizerConfig(ticks_per_quarter=480))
+    empty = Path(__file__).parents[1] / "MIDIs_one_track" / "empty.mid"
+    with pytest.raises(ValueError, match="No training tokens"):
+        tokenizer.train(files_paths=[empty], vocab_size=1000)
+
+
 def test_pertok_single_tick_grid() -> None:
     """Keep simultaneous attacks on tick zero when one subdivision is a single tick."""
     tokenizer = PerTok(TokenizerConfig(beat_res={(0, 4): 4}, ticks_per_quarter=4))
