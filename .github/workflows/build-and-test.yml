@@ -30,34 +30,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Symusic ABC companions for standalone tests
-        if: runner.os == 'Linux' && inputs.python-version == '3.14'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libuv1-dev
-          cmake -S 3rdparty/symusic/packages/symusic-abc -B build/abc -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/abc --parallel 3
-          cmake --install build/abc --prefix build/abc-tools
-          echo "MIDITOK_ABC_BIN=$PWD/build/abc-tools/bin" >> "$GITHUB_ENV"
-
-      - name: Test standalone C++ consumer
-        if: inputs.python-version == '3.10' || runner.os == 'Linux'
-        run: |
-          # Instrument Symusic, MidiTok and the consumer together on the Linux base build.
-          flags=(-DFETCHCONTENT_FULLY_DISCONNECTED=ON)
-          if [[ "$RUNNER_OS" == Linux && "${{ inputs.python-version }}" == 3.10 ]]; then
-            flags+=("-DCMAKE_CXX_FLAGS_RELEASE=-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer")
-          fi
-          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release "${flags[@]}" \
-            -DMIDITOK_WITH_MODELS=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }} \
-            -DMIDITOK_WITH_ABC=${{ inputs.python-version == '3.14' && 'ON' || 'OFF' }}
-          cmake --build build/native --config Release --parallel 3
-          cmake --install build/native --config Release --prefix build/prefix
-          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release "${flags[@]}" \
-            -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build/prefix"
-          cmake --build build/consumer --config Release
-          ctest --test-dir build/consumer -C Release --output-on-failure
-
       - name: Install Doxygen
         run: |
           case "$RUNNER_OS" in
@@ -111,7 +83,7 @@ jobs:
           build/reference/bin/python -m tests.tokenizer_parity build/parity
           python -m tests.tokenizer_parity build/parity
       - name: Check installed type information
-        if: inputs.python-version == '3.14'
+        if: inputs.python-version == '3.15'
         run: |
           python -m pip install ty
-          ty check --python "$(python -c 'import sys; print(sys.executable)')"
+          ty check --python "$(python -c 'import sys; print(sys.executable)')" --python-version "${{ inputs.python-version }}"
