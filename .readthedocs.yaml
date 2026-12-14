@@ -13,9 +13,10 @@ build:
     - doxygen
   jobs:
     install:
-      - python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      # Only fetch the CPU wheel from PyTorch. Resolve its dependencies on PyPI.
+      - python -m pip download --no-deps --index-url https://download.pytorch.org/whl/cpu --dest build torch
       # Build both wheels from the pinned Symusic checkout.
-      - CMAKE_BUILD_PARALLEL_LEVEL=2 CARGO_BUILD_JOBS=2 python -m pip install ./3rdparty/symusic ".[docs]"
+      - CMAKE_BUILD_PARALLEL_LEVEL=2 CARGO_BUILD_JOBS=2 python -m pip install build/torch-*.whl ./3rdparty/symusic ".[docs]"
     post_install:
       - python -m sphinx -W -b doctest docs docs/_build/doctest
 
