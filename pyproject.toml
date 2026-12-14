@@ -42,6 +42,7 @@ dependencies = ["numpy", "symusic>=0.7"]
 [project.optional-dependencies]
 tests = ["pytest>=8.4", "tqdm", "torch", "miditoolkit", "huggingface_hub", "symusic[abc]>=0.7"]
 abc = ["symusic[abc]>=0.7"]
+docs = ["sphinx>=8", "furo", "sphinx-copybutton", "torch", "tqdm"]
 pytorch = ["torch", "tqdm"]
 hub = ["huggingface_hub>=0.21"]
 

@@ -383,18 +383,31 @@ the distinct words and the trainer's working storage.
 
 ### Documentation and IDE support
 
-- [ ] Update [Sphinx](docs/conf.py) to build the API documentation against
-  the installed 4.x wheel. Remove the 3.x source path and resolve build warnings.
-- [ ] Update [Read the Docs](.readthedocs.yaml) to install the 4.x package
-  and documentation dependencies. Verify the hosted build.
-- [ ] Audit C++ docstrings, Python signatures and generated `.pyi` files
-  across the public API. Check IDE completion and hover text against `help()`.
-- [ ] Document `encode_ids()`, lazy event creation, model training and
-  tokenizer customization with runnable Python examples.
-- [ ] Write a standalone C++ getting-started guide covering CMake setup,
-  MIDI encoding and decoding, and optional model and ABC support.
-- [ ] Write a 3.x to 4.x migration guide covering Symusic 0.7, Python API
-  changes and the incompatible config, tokenizer and token file formats.
+- [x] Build [Sphinx](docs/conf.py) against the installed 4.x wheel and
+  resolve build warnings.
+- [x] Configure [Read the Docs](.readthedocs.yaml) to build the 4.x wheel,
+  install documentation dependencies and run the Python examples.
+- [ ] Verify the hosted Read the Docs build once this revision is available
+  there. Check the version, constructor signatures and native utility pages.
+- [x] Audit C++ docstrings, Python signatures and generated `.pyi` files.
+  Compare public stub descriptions with [runtime help](tests/native/test_remi.py)
+  and check IDE completion and hover text with the ty language server.
+- [x] Document `encode_ids()`, lazy events, training and customization with
+  [runnable Python examples](docs/examples.rst).
+- [x] Compile and run the [standalone C++ guide](docs/cpp.rst) with the
+  MIDI-only build and with models and ABC enabled.
+- [x] Write a [3.x to 4.x migration guide](docs/migration.rst) covering
+  Symusic 0.7, Python changes and incompatible artifact formats.
+
+Use the [wheel environment](#python-wheel) to check the documentation locally.
+Rebuild and reinstall the wheel after changing header comments, bindings or
+packaged Python docstrings. The build generates `_core.pyi` from the extension.
+
+```sh
+uv pip install "$(echo dist/miditok-4.0.0a1-*.whl)[docs]"
+python -m sphinx -W -E -b doctest docs docs/_build/doctest
+python -m sphinx -W -E -b html docs docs/_build/html
+```
 
 ### Release readiness
 

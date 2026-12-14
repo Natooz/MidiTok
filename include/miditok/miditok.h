@@ -316,6 +316,7 @@ class MusicTokenizer {
     /// Quantize a copy of the input and filter unsupported events and instruments.
     Score preprocess_score(const Score& input) const;
     /// Encode a score, MIDI file or supported ABC file with IDs, token labels, events and timing metadata.
+    /// Python materializes the editable event list on first access.
     std::vector<TokSequence> encode(const Score& score, bool apply_model = true,
                                     bool no_preprocess_score = false,
                                     const ControlIndexes& controls = {}) const;
@@ -338,7 +339,7 @@ class MusicTokenizer {
     const auto& vocab(std::size_t field = 0) const {
         return fields.empty() && field == 0 ? vocabulary : fields.at(field).vocabulary;
     }
-    /// Total number of tokens across all vocabularies, including repeated special tokens.
+    /// Size of the learned vocabulary if trained, otherwise the sum of base vocabulary sizes.
     std::size_t vocab_size() const;
     /// A flat stream has one vocabulary. Compound streams have one per field.
     std::size_t num_vocabs() const { return fields.empty() ? 1 : fields.size(); }
@@ -360,6 +361,7 @@ class MusicTokenizer {
     std::vector<TokenId> token_ids_of_type(const std::string& type, std::size_t field = 0) const;
     /// Report timing, note and compound row errors per time step.
     virtual double tokens_errors(const TokSequence& stream) const;
+    /// Ticks per quarter note used for preprocessed scores.
     int time_division() const { return division; }
     /// Whether notes are represented by paired onset and release tokens.
     bool uses_note_on_off() const { return note_on_off; }
@@ -367,10 +369,15 @@ class MusicTokenizer {
     double initial_tempo() const { return default_tempo; }
     /// Convert a beat, position and resolution to ticks in the current meter.
     static int time_token_to_ticks(std::array<int, 3> duration, int ticks_per_beat);
+    /// Quantized MIDI note velocities in ascending order.
     const auto& velocity_bins() const { return velocities; }
+    /// Quantized tempos in quarter notes per minute.
     const auto& tempo_bins() const { return tempos; }
+    /// Quantized MIDI pitch bend values.
     const auto& bend_bins() const { return bends; }
+    /// Quantized control change values by controller number.
     const auto& control_bins() const { return controls; }
+    /// Supported time signatures as numerator and denominator pairs.
     const auto& meters() const { return signatures; }
     /// Round timestamps in place using (end tick, ticks per step) sections. The last grid extends
     /// indefinitely. Set sorted_times to false for unordered note offsets.
@@ -380,6 +387,7 @@ class MusicTokenizer {
     /// or up to the exclusive score end when only_notes_onsets is false.
     static std::pair<std::vector<int>, std::vector<int>> split_ticks(
         const Score& score, bool only_notes_onsets = true);
+    /// Available controls in the order used to select them during encoding.
     const auto& attribute_controls() const { return attributes; }
     /// Convert between native events and the editable representation used by extensions.
     Event to_event(TokenEvent event) const;
@@ -391,8 +399,8 @@ class MusicTokenizer {
     using TrainingSink = std::function<void(const TokSequence&)>;
     using TrainingSource = std::function<void(const TrainingSink&)>;
     /// Train BPE, WordPiece or Unigram in one pass over files or base sequences.
-    /// The trainer counts distinct words. Supply a source that calls the sink
-    /// synchronously for each sequence to avoid storing samples in memory.
+    /// In Python pass files_paths or an iterator of base sequences. In C++ a source can
+    /// call the sink synchronously for each sequence. The trainer counts distinct words.
     /// BPE accepts max_token_length. BPE and WordPiece accept min_frequency,
     /// limit_alphabet, continuing_subword_prefix and end_of_word_suffix.
     /// WordPiece accepts max_input_chars_per_word. Unigram accepts max_piece_length,
@@ -404,8 +412,11 @@ class MusicTokenizer {
                const std::vector<std::filesystem::path>& files, TrainingOptions options = {});
     void train(std::size_t vocab_size, const std::string& model,
                const TrainingSource& source, TrainingOptions options = {});
+    /// Name of the learned model, or an empty string before training.
     const auto& trained_model_name() const { return model_name; }
+    /// Whether a learned model is available for ID compression.
     bool is_trained() const { return bool(learned); }
+    /// Mapping from learned model symbols to IDs. Empty before training.
     const auto& vocab_model() const { return model_vocab; }
     /// Compress the IDs of a sequence in place.
     void encode_token_ids(TokSequence& stream) const;

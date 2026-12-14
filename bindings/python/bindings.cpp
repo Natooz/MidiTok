@@ -871,16 +871,19 @@ template <class Tokenizer> void bind_tokenizer(nb::module_& m, const char* name,
             return nb::module_::import_("numpy").attr("array")(self.timeshift_tick_values(),
                                                                "int64");
         };
-        cls.def_prop_ro("tpq", [](const PerTok& self) { return self.options().ticks_per_quarter; })
+        cls.def_prop_ro("tpq", [](const PerTok& self) { return self.options().ticks_per_quarter; },
+                        "Ticks per quarter note on the PerTok grid.")
             .def_prop_ro("use_microtiming",
-                         [](const PerTok& self) { return self.options().use_microtiming; })
+                         [](const PerTok& self) { return self.options().use_microtiming; },
+                         "Whether to encode timing offsets from the grid.")
             .def_prop_ro("use_position_toks",
-                         [](const PerTok& self) { return self.options().use_position_toks; })
+                         [](const PerTok& self) { return self.options().use_position_toks; },
+                         "Whether position tokens mark locations within a bar.")
             .def_prop_ro("max_mt_shift",
                          [](const PerTok& self) {
                              return self.options().max_microtiming_shift *
                                     self.options().ticks_per_quarter;
-                         })
+                         }, "Maximum microtiming shift in ticks.")
             .def_prop_ro("min_timeshift", &PerTok::min_timeshift, docs::PerTok_min_timeshift)
             .def_prop_ro(
                 "position_locations",
@@ -889,6 +892,7 @@ template <class Tokenizer> void bind_tokenizer(nb::module_& m, const char* name,
                         return nb::none();
                     return nb::cast(self.timeshift_tick_values());
                 },
+                "Position ticks within a bar, or None when position tokens are disabled.",
                 nb::sig("def position_locations(self) -> list[int] | None"))
             .def_prop_ro("microtiming_tick_values", offsets, docs::PerTok_microtiming_tick_values,
                          nb::sig("def microtiming_tick_values(self) -> NDArray[int32]"))
@@ -1166,7 +1170,7 @@ NB_MODULE(_core, m) {
                   "simul_notes_limit: int = 10) -> list[Event]"));
 
     m.def("compute_ticks_per_beat", &compute_ticks_per_beat, "time_sig_denominator"_a,
-          "time_division"_a, "Return ticks per beat for a time signature denominator.");
+          "time_division"_a, docs::miditok_compute_ticks_per_beat);
     m.def("_merge_tracks", [](nb::object input, bool effects, bool by_program) {
         auto score = read_score(input);
         merge_tracks(score, effects, by_program);
@@ -1223,13 +1227,15 @@ NB_MODULE(_core, m) {
                             const std::vector<TokenId>& positions) {
         return num_bar_pos(ids, bar, {positions.begin(), positions.end()});
     }, "seq"_a, "bar_token_id"_a, "position_tokens_ids"_a,
-          "Return the bar count and zero-based position within the last bar.");
+          docs::miditok_num_bar_pos);
     m.def("get_num_notes_per_bar", [](nb::object input, bool independent) {
         nb::list result;
         for (auto& row : get_num_notes_per_bar(read_score(input), independent))
             result.append(independent ? nb::cast(row) : nb::cast(row.front()));
         return result;
-    }, "score"_a, "tracks_indep"_a = false, "Count note onsets per bar, optionally by track.");
+    }, "score"_a, "tracks_indep"_a = false, docs::miditok_get_num_notes_per_bar,
+    nb::sig("def get_num_notes_per_bar(score: Score[Tick], tracks_indep: bool = False) -> "
+            "list[int] | list[list[int]]"));
     m.def("split_score_per_ticks", [](nb::object input, const std::vector<int>& ticks) {
         return python_scores(split_score_per_ticks(read_score(input), ticks));
     }, "score"_a, "ticks"_a, docs::miditok_split_score_per_ticks,
@@ -1291,10 +1297,13 @@ NB_MODULE(_core, m) {
     m.def("split_score_per_beats", [](nb::object input, int maximum, int minimum) {
         return python_scores(split_score_per_beats(read_score(input), maximum, minimum));
     }, "score"_a, "max_num_beats"_a, "min_num_beats"_a = 1,
-    "Split into scores with local time origins at beat boundaries.");
+    docs::miditok_split_score_per_beats,
+    nb::sig("def split_score_per_beats(score: Score[Tick], max_num_beats: int, "
+            "min_num_beats: int = 1) -> list[Score[Tick]]"));
     m.def("split_score_per_tracks", [](nb::object input) {
         return python_scores(split_score_per_tracks(read_score(input)));
-    }, "score"_a, "Return one score per track including global events.");
+    }, "score"_a, docs::miditok_split_score_per_tracks,
+    nb::sig("def split_score_per_tracks(score: Score[Tick]) -> list[Score[Tick]]"));
     m.def("_merge_scores", [](nb::iterable inputs, std::optional<std::vector<int>> offsets) {
         std::vector<Score> scores;
         for (auto input : inputs)
@@ -1307,6 +1316,11 @@ NB_MODULE(_core, m) {
             return MusicTokenizer::split_ticks(read_score(score), only_notes_onsets);
         },
         "score"_a, "only_notes_onsets"_a = true);
+    // All three entry points use read_streams to interpret token inputs.
+    const std::string token_input =
+        "TokSequence | Sequence[TokSequence] | Sequence[str] | Sequence[int] | "
+        "Sequence[Sequence[int]] | Sequence[Sequence[Sequence[int]]] | NDArray[uint32] | "
+        "Sequence[NDArray[uint32]]";
     nb::class_<MusicTokenizer, PyTokenizer<REMI>>(m, "MusicTokenizer", docs::MusicTokenizer)
         .def(
             "__init__",
@@ -1315,7 +1329,8 @@ NB_MODULE(_core, m) {
                     new (self) PyTokenizer<REMI>(make_tokenizer<REMI>(config, nb::none()));
                 tokenizer->initialize();
             },
-            "tokenizer_config"_a = nb::none())
+            "tokenizer_config"_a = nb::none(),
+            nb::sig("def __init__(self, tokenizer_config: TokenizerConfig | None = None) -> None"))
         .def("_create_base_vocabulary",
              [](const MusicTokenizer& self) {
                  nb::list fields;
@@ -1327,7 +1342,8 @@ NB_MODULE(_core, m) {
                      fields.append(tokens);
                  }
                  return self.num_vocabs() == 1 ? nb::borrow<nb::list>(fields[0]) : fields;
-             })
+             },
+             nb::sig("def _create_base_vocabulary(self) -> list[str] | list[list[str]]"))
         .def(
             "_score_to_tokens",
             [](const MusicTokenizer& self, nb::object score, nb::object indexes) {
@@ -1340,7 +1356,8 @@ NB_MODULE(_core, m) {
         .def("_create_global_events",
              [](const MusicTokenizer& self, nb::object score) {
                  return dynamic_cast<const PythonHooks&>(self).base_global(score);
-             })
+             },
+             nb::sig("def _create_global_events(self, score: Score[Tick], /) -> list[Event]"))
         .def(
             "_create_track_events",
             [](const MusicTokenizer& self, nb::object track, nb::object tpb, int tpq, nb::object,
@@ -1348,7 +1365,11 @@ NB_MODULE(_core, m) {
                 return dynamic_cast<const PythonHooks&>(self).base_track(track, tpb, tpq);
             },
             "track"_a, "ticks_per_beat"_a, "time_division"_a, "ticks_bars"_a, "ticks_beats"_a,
-            "attribute_controls_indexes"_a = nb::none())
+            "attribute_controls_indexes"_a = nb::none(),
+            nb::sig("def _create_track_events(self, track: Track[Tick], ticks_per_beat: ArrayLike, "
+                    "time_division: int, ticks_bars: Sequence[int], ticks_beats: Sequence[int], "
+                    "attribute_controls_indexes: Mapping[int, Sequence[int] | bool] | None = None) "
+                    "-> list[Event]"))
         .def(
             "_tokens_to_score",
             [](const MusicTokenizer& self, nb::object tokens, std::optional<Programs> programs) {
@@ -1367,7 +1388,9 @@ NB_MODULE(_core, m) {
         .def("add_attribute_control",
              [](MusicTokenizer& self, nb::object control) {
                  dynamic_cast<PythonHooks&>(self).add_control(control);
-             })
+             },
+             "Register a custom attribute control and add its tokens to the vocabulary.",
+             nb::sig("def add_attribute_control(self, control: AttributeControl, /) -> None"))
         .def("_compute_control",
              [](const MusicTokenizer& self, int i, nb::object track, int tpq,
                 const std::vector<int>& bars, nb::object selected) {
@@ -1404,7 +1427,7 @@ NB_MODULE(_core, m) {
             "Encode a score or MIDI path, or decode a token sequence.",
             nb::sig("def __call__(self, obj: object, /, *args, **kwargs) -> Score[Tick] | "
                     "TokSequence | list[TokSequence]"))
-        .def("__len__", &MusicTokenizer::vocab_size)
+        .def("__len__", &MusicTokenizer::vocab_size, docs::MusicTokenizer_vocab_size)
         .def_prop_ro(
             "len",
             [](const MusicTokenizer& self) -> nb::object {
@@ -1437,16 +1460,17 @@ NB_MODULE(_core, m) {
         .def("__getitem__",
              [](const MusicTokenizer& self, std::pair<std::size_t, std::string> key) {
                  return self.token_to_id(key.second, key.first);
-             })
+             }, docs::MusicTokenizer_token_to_id)
         .def("__getitem__",
              [](const MusicTokenizer& self, std::pair<std::size_t, TokenId> key) {
                  return self.id_to_token(key.second, key.first);
-             })
+             }, docs::MusicTokenizer_id_to_token)
         .def("add_to_vocab", &MusicTokenizer::add_to_vocab, "token"_a, "vocab_idx"_a = 0,
              docs::MusicTokenizer_add_to_vocab)
         .def_prop_ro("config", &config_object, docs::MusicTokenizer_config,
                      nb::sig("def config(self) -> TokenizerConfig"))
-        .def_prop_ro("time_division", &MusicTokenizer::time_division)
+        .def_prop_ro("time_division", &MusicTokenizer::time_division,
+                     docs::MusicTokenizer_time_division)
         .def_prop_ro("_note_on_off", &MusicTokenizer::uses_note_on_off,
                      docs::MusicTokenizer_uses_note_on_off)
         .def_prop_ro("default_tempo", &MusicTokenizer::initial_tempo,
@@ -1454,11 +1478,16 @@ NB_MODULE(_core, m) {
         .def_static("_time_token_to_ticks", [](nb::object duration, int ticks_per_beat) {
             return MusicTokenizer::time_token_to_ticks(read_duration(duration), ticks_per_beat);
         }, "token_duration"_a, "ticks_per_beat"_a, docs::MusicTokenizer_time_token_to_ticks)
-        .def_prop_ro("velocities", &MusicTokenizer::velocity_bins)
-        .def_prop_ro("tempos", &MusicTokenizer::tempo_bins)
-        .def_prop_ro("pitch_bends", &MusicTokenizer::bend_bins)
-        .def_prop_ro("control_change_values", &MusicTokenizer::control_bins)
-        .def_prop_ro("time_signatures", &MusicTokenizer::meters)
+        .def_prop_ro("velocities", &MusicTokenizer::velocity_bins,
+                     docs::MusicTokenizer_velocity_bins)
+        .def_prop_ro("tempos", &MusicTokenizer::tempo_bins,
+                     docs::MusicTokenizer_tempo_bins)
+        .def_prop_ro("pitch_bends", &MusicTokenizer::bend_bins,
+                     docs::MusicTokenizer_bend_bins)
+        .def_prop_ro("control_change_values", &MusicTokenizer::control_bins,
+                     docs::MusicTokenizer_control_bins)
+        .def_prop_ro("time_signatures", &MusicTokenizer::meters,
+                     docs::MusicTokenizer_meters)
         .def_prop_ro(
             "attribute_controls",
             [](const MusicTokenizer& self) {
@@ -1466,13 +1495,19 @@ NB_MODULE(_core, m) {
                     .attr("_controls")(nb::find(&self), self.attribute_controls(),
                                        dynamic_cast<const PythonHooks&>(self).custom);
             },
+            docs::MusicTokenizer_attribute_controls,
             nb::sig("def attribute_controls(self) -> list[AttributeControl]"))
-        .def_prop_ro("is_trained", &MusicTokenizer::is_trained)
-        .def_prop_ro("_model_name", &MusicTokenizer::trained_model_name)
-        .def_prop_ro("vocab_model", &MusicTokenizer::vocab_model)
-        .def_prop_ro("vocab_size", &MusicTokenizer::vocab_size)
+        .def_prop_ro("is_trained", &MusicTokenizer::is_trained,
+                     docs::MusicTokenizer_is_trained)
+        .def_prop_ro("_model_name", &MusicTokenizer::trained_model_name,
+                     docs::MusicTokenizer_trained_model_name)
+        .def_prop_ro("vocab_model", &MusicTokenizer::vocab_model,
+                     docs::MusicTokenizer_vocab_model)
+        .def_prop_ro("vocab_size", &MusicTokenizer::vocab_size,
+                     docs::MusicTokenizer_vocab_size)
         .def_prop_ro("is_multi_voc",
-                     [](const MusicTokenizer& self) { return self.num_vocabs() > 1; })
+                     [](const MusicTokenizer& self) { return self.num_vocabs() > 1; },
+                     "Whether each compound field has its own vocabulary.")
         .def_prop_ro("vocab_types_idx",
                      [](const MusicTokenizer& self) {
                          auto indices = self.vocab_types_idx();
@@ -1481,7 +1516,7 @@ NB_MODULE(_core, m) {
                                  if (indices.contains(type))
                                      indices[type] -= int(self.num_vocabs());
                          return indices;
-                     })
+                     }, docs::MusicTokenizer_vocab_types_idx)
         .def_prop_ro("io_format",
                      [](const MusicTokenizer& self) {
                          if (self.num_vocabs() > 1)
@@ -1489,18 +1524,22 @@ NB_MODULE(_core, m) {
                                                             : nb::make_tuple("I", "T", "C");
                          return self.one_token_stream() ? nb::make_tuple("T")
                                                         : nb::make_tuple("I", "T");
-                     })
+                     },
+                     "Stream axes in order. I indexes instruments, T time steps and C compound fields.",
+                     nb::sig("def io_format(self) -> tuple[str, ...]"))
         .def_prop_ro("special_tokens",
-                     [](const MusicTokenizer& self) { return self.config().special_tokens; })
+                     [](const MusicTokenizer& self) { return self.config().special_tokens; },
+                     "Special token labels in vocabulary order.")
         .def_prop_ro("special_tokens_ids",
                      [](const MusicTokenizer& self) {
                          std::vector<TokenId> ids;
                          for (auto& token : self.config().special_tokens)
                              ids.push_back(self.token_to_id(token));
                          return ids;
-                     })
+                     }, "Base IDs in the same order as special_tokens.")
         .def_prop_ro("pad_token_id",
-                     [](const MusicTokenizer& self) { return self.token_to_id("PAD_None"); })
+                     [](const MusicTokenizer& self) { return self.token_to_id("PAD_None"); },
+                     "Base ID of the padding token.")
         .def("token_ids_of_type", &MusicTokenizer::token_ids_of_type, "token_type"_a,
              "vocab_id"_a = 0, docs::MusicTokenizer_token_ids_of_type)
         .def(
@@ -1509,7 +1548,7 @@ NB_MODULE(_core, m) {
                 const auto& label = self.id_to_token(id, col);
                 return label.substr(0, label.find('_'));
             },
-            "id_"_a, "vocab_id"_a = 0)
+            "id_"_a, "vocab_id"_a = 0, "Return the token type for a base ID in a given field.")
         .def_static(
             "_adjust_time_to_tpb",
             [](nb::ndarray<nb::numpy, int, nb::ndim<1>, nb::c_contig> times, nb::object sections,
@@ -1555,12 +1594,9 @@ NB_MODULE(_core, m) {
                     "NDArray[uint32] | list[NDArray[uint32]] | list[list[int]]"))
         .def("decode", &decode, "tokens"_a, "programs"_a = nb::none(), "output_path"_a = nb::none(),
              docs::MusicTokenizer_decode,
-             nb::sig(
-                 "def decode(self, tokens: TokSequence | Sequence[TokSequence] | Sequence[str] "
-                 "| Sequence[int] | Sequence[Sequence[int]] | Sequence[Sequence[Sequence[int]]] | "
-                 "NDArray[uint32] | Sequence[NDArray[uint32]], "
-                 "programs: Sequence[tuple[int, bool]] | None = None, output_path: str | "
-                 "PathLike[str] | None = None) -> Score[Tick]"))
+             nb::sig(("def decode(self, tokens: " + token_input +
+                      ", programs: Sequence[tuple[int, bool]] | None = None, output_path: str | "
+                      "PathLike[str] | None = None) -> Score[Tick]").c_str()))
         .def(
             "tokens_errors",
             [](const MusicTokenizer& self, nb::object tokens) -> nb::object {
@@ -1580,17 +1616,24 @@ NB_MODULE(_core, m) {
                 return errors;
             },
             "tokens"_a, docs::MusicTokenizer_tokens_errors,
-            nb::sig("def tokens_errors(self, tokens: object) -> float | list[float]"))
+            nb::sig(("def tokens_errors(self, tokens: " + token_input +
+                     ") -> float | list[float]").c_str()))
         .def("train", &train, "vocab_size"_a, "model"_a = nb::none(), "files_paths"_a = nb::none(),
-             "iterator"_a = nb::none(), "kwargs"_a, docs::MusicTokenizer_train)
+             "iterator"_a = nb::none(), "kwargs"_a, docs::MusicTokenizer_train,
+             nb::sig("def train(self, vocab_size: int, model: str | None = None, "
+                     "files_paths: Iterable[str | PathLike[str]] | None = None, "
+                     "iterator: Iterable[TokSequence | Sequence[TokSequence] | Sequence[int] | "
+                     "NDArray[uint32] | str | list[str]] | None = None, **kwargs) -> None"))
         .def(
             "encode_token_ids",
             [](const MusicTokenizer& self, nb::object seq) { transform_ids(self, seq, true); },
-            "seq"_a, docs::MusicTokenizer_encode_token_ids)
+            "seq"_a, docs::MusicTokenizer_encode_token_ids,
+            nb::sig("def encode_token_ids(self, seq: TokSequence | list[TokSequence]) -> None"))
         .def(
             "decode_token_ids",
             [](const MusicTokenizer& self, nb::object seq) { transform_ids(self, seq, false); },
-            "seq"_a, docs::MusicTokenizer_decode_token_ids)
+            "seq"_a, docs::MusicTokenizer_decode_token_ids,
+            nb::sig("def decode_token_ids(self, seq: TokSequence | list[TokSequence]) -> None"))
         .def(
             "complete_sequence",
             [](const MusicTokenizer& self, nb::object input, bool bytes) {
@@ -1602,7 +1645,8 @@ NB_MODULE(_core, m) {
                 if (bytes && stream.width == 1)
                     input.attr("bytes") = byte_values(stream.ids, true);
             },
-            "seq"_a, "complete_bytes"_a = false, docs::MusicTokenizer_complete_sequence)
+            "seq"_a, "complete_bytes"_a = false, docs::MusicTokenizer_complete_sequence,
+            nb::sig("def complete_sequence(self, seq: TokSequence, complete_bytes: bool = False) -> None"))
         .def(
             "_ids_to_bytes",
             [](const MusicTokenizer&, const std::vector<TokenId>& ids, bool join) {
@@ -1686,7 +1730,10 @@ NB_MODULE(_core, m) {
                 self.save_tokens(read_streams(self, input), path, nb::cast<std::string>(json));
             },
             "tokens"_a, "path"_a, "programs"_a = nb::none(), "kwargs"_a,
-            docs::MusicTokenizer_save_tokens)
+            docs::MusicTokenizer_save_tokens,
+            nb::sig(("def save_tokens(self, tokens: " + token_input +
+                     ", path: str | PathLike[str], programs: Sequence[tuple[int, bool]] | None = "
+                     "None, **kwargs) -> None").c_str()))
         .def(
             "load_tokens",
             [](const MusicTokenizer& self, const std::filesystem::path& path,

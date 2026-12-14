@@ -4,8 +4,9 @@
 > MIDILike, Structured, BEAT, MMM, PerTok, CPWord, Octuple and MuMIDI in C++20
 > with Python bindings and Symusic ≥0.7. Flat tokenizers support optional BPE, Unigram
 > and WordPiece models. See [build instructions and
-> progress](PORTING.md) and the [native API](specs/cpp-api.md). The guide
-> below describes the 3.x release.
+> progress](PORTING.md), the [Python quickstart](docs/examples.rst),
+> [standalone C++ guide](docs/cpp.rst), [native API](specs/cpp-api.md) and
+> [migration guide](docs/migration.rst). The guide below describes the 3.x release.
 
 Python package to tokenize music files, introduced at the ISMIR 2021 LBDs.
 

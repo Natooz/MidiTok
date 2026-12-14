@@ -334,41 +334,39 @@ class TokenizerConfig:
         beats between two consecutive notes to be represented with pitch intervals.
         (default: ``1``)
     :param drums_pitch_range: range of pitch values to use for the drums tracks. This
-        argument is only used when ``use_drums_pitch_tokens`` is ``True``. (default:
+        argument is only used when ``use_pitchdrum_tokens`` is ``True``. (default:
         ``(27, 88)``, recommended range from the GM2 specs without the "Applause" at
         pitch 88 of the orchestra drum set)
-    :param ac_polyphony_track: enables track-level polyphony attribute control tokens
-        using :class:`miditok.attribute_controls.TrackOnsetPolyphony`. (default:
-        ``False``).
-    :param ac_polyphony_bar: enables bar-level polyphony attribute control tokens
-        using :class:`miditok.attribute_controls.BarOnsetPolyphony`. (default:
-        ``False``).
+    :param ac_polyphony_track: enables track-level polyphony attribute control tokens.
+        (default: ``False``)
+    :param ac_polyphony_bar: enables bar-level polyphony attribute control tokens.
+        (default: ``False``)
     :param ac_polyphony_min: minimum number of simultaneous notes for polyphony
         attribute control. (default: ``1``)
     :param ac_polyphony_max: maximum number of simultaneous notes for polyphony
         attribute control. (default: ``6``)
-    :param ac_pitch_class_bar: enables bar-level pitch class attribute control tokens
-        using :class:`miditok.attribute_controls.BarPitchClass`. (default: ``False``).
+    :param ac_pitch_class_bar: enables bar-level pitch class attribute control tokens.
+        (default: ``False``)
     :param ac_note_density_track: enables track-level note density attribute control
-        tokens using :class:`miditok.attribute_controls.TrackNoteDensity`. (default:
-        ``False``).
+        tokens.
+        (default: ``False``)
     :param ac_note_density_track_min: minimum note density per bar to consider.
         (default: ``0``)
     :param ac_note_density_track_max: maximum note density per bar to consider.
         (default: ``18``)
     :param ac_note_density_bar: enables bar-level note density attribute control
-        tokens using :class:`miditok.attribute_controls.BarNoteDensity`. (default:
-        ``False``).
+        tokens.
+        (default: ``False``)
     :param ac_note_density_bar_max: maximum note density per bar to consider.
         (default: ``18``)
     :param ac_note_duration_bar: enables bar-level note duration attribute control
-        tokens using :class:`miditok.attribute_controls.BarNoteDuration`. (default:
-        ``False``).
+        tokens.
+        (default: ``False``)
     :param ac_note_duration_track: enables track-level note duration attribute control
-        tokens using :class:`miditok.attribute_controls.TrackNoteDuration`. (default:
-        ``False``).
-    :param ac_repetition_track: enables track-level repetition attribute control tokens
-        using :class:`miditok.attribute_controls.TrackRepetition`. (default: ``False``).
+        tokens.
+        (default: ``False``)
+    :param ac_repetition_track: enables track-level repetition attribute control tokens.
+        (default: ``False``)
     :param ac_repetition_track_num_bins: number of levels of repetitions. (default:
         ``10``)
     :param ac_repetition_track_num_consec_bars: number of successive bars to
