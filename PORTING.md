@@ -269,12 +269,9 @@ python -m pytest tests/native
 
 ### Remaining cases
 
-With all ten tokenizers enabled, the macOS run on Python 3.14 passed 6,731
-compatibility cases and 130 native Python API tests. The four skips cover
-the live Hub round trip and three unsplit WordPiece cases.
-
-Track the live Hub test and cross-platform CI runs under
-[Release readiness](#release-readiness).
+The offline suite skips the live Hub round trip and three unsplit WordPiece
+cases. Windows also skips three unsplit Unigram cases because of previous
+worker crashes. See [release readiness](#release-readiness) for results.
 
 ## Feature parity
 
@@ -291,7 +288,7 @@ on the same in-memory score to isolate changes in file parsing.
   against 3.x in all ten tokenizers.
 - [x] Run the standalone base tests with AddressSanitizer and UndefinedBehaviorSanitizer.
   Compile Symusic, MidiTok and the consumer with the same instrumentation.
-  The Linux 3.10 job sets these flags for the standalone build only.
+  The Linux base consumer job sets these flags for the standalone build only.
 - [x] Check decoded track names against all 128 General MIDI programs and
   include names in shared score comparisons. Always use `Drums` for percussion,
   including when 3.x incorrectly named the drum track after program zero.
@@ -387,8 +384,8 @@ the distinct words and the trainer's working storage.
   resolve build warnings.
 - [x] Configure [Read the Docs](.readthedocs.yaml) to build the 4.x wheel,
   install documentation dependencies and run the Python examples.
-- [ ] Verify the hosted Read the Docs build once this revision is available
-  there. Check the version, constructor signatures and native utility pages.
+- [x] Verify the [hosted PR documentation](https://miditok--297.org.readthedocs.build/en/297/).
+  Check version 4.0.0a1, the REMI constructor, training and native score utilities.
 - [x] Audit C++ docstrings, Python signatures and generated `.pyi` files.
   Compare public stub descriptions with [runtime help](tests/native/test_remi.py)
   and check IDE completion and hover text with the ty language server.
@@ -411,16 +408,26 @@ python -m sphinx -W -E -b html docs docs/_build/html
 
 ### Release readiness
 
-- [ ] Verify builds and run the original pytest scenarios against installed
-  wheels on Linux, macOS and Windows for all supported Python versions,
-  including 3.10. Account for changed cases and skips. Keep the 3.x comparison
-  on Linux with Python 3.14 during the port.
-- [ ] Exercise standalone C++ consumers with each optional feature.
-- [ ] Validate the [PyPI publishing workflow](.github/workflows/publish-pypi.yml).
-  Check wheel dependencies and test installation in clean environments.
-- [ ] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
-  This writes to the private `Natooz/MidiTok-tests` repository.
-- [ ] Confirm Symusic 0.7 or newer is available on PyPI before publishing the alpha.
+- [x] Verify the [3.10 and 3.14 CI run](https://github.com/Natooz/MidiTok/actions/runs/49277588841)
+  on Linux, macOS and Windows. Each job passed 133 native tests. Linux and
+  macOS passed 6,731 compatibility cases and Windows passed 6,728.
+- [x] Build macOS arm64 wheels from the sdist for Python 3.10 through 3.15.
+  Each passed the 133 native tests and 6,731 compatibility cases, including
+  the two PyTorch multiprocessing cases rerun with shared memory access.
+- [ ] Confirm the expanded [CI matrix](.github/workflows/test.yml) passes
+  on all three platforms. Keep the 3.x comparison on Linux with Python 3.14.
+- [x] Exercise installed C++ consumers on macOS with the base build (12 tests),
+  ABC only (15), models only (15) and both features (18).
+- [x] Validate the sdist and six macOS wheels with Twine. Check clean runtime
+  installs, MIDI round trips, test dependencies and all 18 cibuildwheel selectors.
+- [ ] Confirm the [publishing dry run](.github/workflows/publish-pypi.yml)
+  produces six tested wheels per platform and one sdist. Manual runs and PRs
+  changing the workflow use the pinned Symusic sources and skip the upload.
+- [x] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
+  The private `Natooz/MidiTok-tests` upload and fresh download passed.
+- [ ] Confirm [Symusic](https://pypi.org/project/symusic/) 0.7 or newer and
+  its ABC companion are available on PyPI before publishing the alpha.
+  The release workflow resolves them from PyPI to check the published packages.
 
 ### Performance
 

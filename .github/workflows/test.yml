@@ -1,5 +1,3 @@
-# PyTest workflow
-
 name: Tests
 
 on:
@@ -15,8 +13,57 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.14"]
+        python-version: ["3.10", "3.15"]
     uses: ./.github/workflows/build-and-test.yml
     with:
       os: ${{ matrix.os }}
       python-version: ${{ matrix.python-version }}
+
+  standalone:
+    name: C++ (${{ matrix.os }}, models=${{ matrix.models }}, ABC=${{ matrix.abc }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        models: [false, true]
+        abc: [false, true]
+        include:
+          - {os: macos-latest, models: false, abc: false}
+          - {os: windows-latest, models: false, abc: false}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.models
+
+      - name: Build Symusic ABC companions for standalone tests
+        if: matrix.abc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libuv1-dev
+          cmake -S 3rdparty/symusic/packages/symusic-abc -B build/abc -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/abc --parallel 3
+          cmake --install build/abc --prefix build/abc-tools
+          echo "MIDITOK_ABC_BIN=$PWD/build/abc-tools/bin" >> "$GITHUB_ENV"
+
+      - name: Test standalone C++ consumer
+        run: |
+          # Instrument Symusic, MidiTok and the consumer together on the Linux base build.
+          flags=(-DFETCHCONTENT_FULLY_DISCONNECTED=ON)
+          if [[ "$RUNNER_OS" == Linux && "${{ !matrix.models && !matrix.abc }}" == true ]]; then
+            flags+=("-DCMAKE_CXX_FLAGS_RELEASE=-O1 -g1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer")
+          fi
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release "${flags[@]}" \
+            -DMIDITOK_WITH_MODELS=${{ matrix.models }} \
+            -DMIDITOK_WITH_ABC=${{ matrix.abc }}
+          cmake --build build/native --config Release --parallel 3
+          cmake --install build/native --config Release --prefix build/prefix
+          cmake -S tests/cpp -B build/consumer -DCMAKE_BUILD_TYPE=Release "${flags[@]}" \
+            -DCMAKE_PREFIX_PATH="${{ github.workspace }}/build/prefix"
+          cmake --build build/consumer --config Release
+          ctest --test-dir build/consumer -C Release --output-on-failure
