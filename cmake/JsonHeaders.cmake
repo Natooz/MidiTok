@@ -1,8 +1,9 @@
-if(SKBUILD)
-    execute_process(COMMAND "${PYTHON_EXECUTABLE}" -c "import nlohmann_json; print(nlohmann_json.get_include())"
-        OUTPUT_VARIABLE NLOHMANN_JSON_INCLUDE_DIR OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+if(TARGET nlohmann_json::nlohmann_json AND NOT NLOHMANN_JSON_INCLUDE_DIR)
+    get_target_property(NLOHMANN_JSON_INCLUDE_DIR nlohmann_json::nlohmann_json
+        INTERFACE_INCLUDE_DIRECTORIES)
 else()
-    find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp)
+    find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp
+        PATHS "${CMAKE_CURRENT_LIST_DIR}/../3rdparty/json/single_include")
 endif()
 if(NOT NLOHMANN_JSON_INCLUDE_DIR)
     include(FetchContent)

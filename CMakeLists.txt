@@ -15,13 +15,18 @@ if(NOT TARGET symusic::symusic)
     if(PROJECT_IS_TOP_LEVEL AND NOT MIDITOK_BUILD_PYTHON)
         set(SYMUSIC_INSTALL ON)
     endif()
-    include(FetchContent)
-    FetchContent_Declare(symusic
-        GIT_REPOSITORY https://github.com/Yikai-Liao/symusic.git
-        GIT_TAG 496fca49e8244cd92d06c62f16719bad51a9bd36
-        GIT_SUBMODULES 3rdparty/fmt 3rdparty/minimidi
-    )
-    FetchContent_MakeAvailable(symusic)
+    if(NOT FETCHCONTENT_SOURCE_DIR_SYMUSIC AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/symusic/CMakeLists.txt")
+        add_subdirectory(3rdparty/symusic)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(symusic
+            GIT_REPOSITORY https://github.com/Yikai-Liao/symusic.git
+            GIT_TAG 496fca49e8244cd92d06c62f16719bad51a9bd36
+            GIT_SUBMODULES 3rdparty/fmt 3rdparty/minimidi
+        )
+        FetchContent_MakeAvailable(symusic)
+    endif()
 endif()
 
 include(cmake/JsonHeaders.cmake)
