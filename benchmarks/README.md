@@ -39,8 +39,10 @@ settings apply across implementations for each tokenizer.
 Across [all 90 measurements](native/macos-arm64.csv) on POP909_008, Aicha and
 Maestro_7, the wheel's median speedups over 3.x were **13.5× for encode()**,
 **5.0× for encode() including event access** and **32.6× for decode()**.
-These are medians of the 30 paired speedups. Parsing took longer in the wheel
-environment in all 30 cases. Preprocessing was faster in 21 cases.
+These are medians of the 30 paired speedups. Preprocessing was faster in 21
+cases. Parsing took longer in all 30 cases with the original Symusic 0.7
+build, which had link-time optimization disabled. The [parser comparison](#midi-parsing)
+below repeats the reads with the default build settings.
 
 ### Python event construction
 
@@ -93,6 +95,141 @@ against the previous 4.x implementation at `4ac8cda` on the same machine.
 | CPWord | 6.84 | 1.70 | 4.0× | 0.84 | 0.39 | 2.1× |
 | MuMIDI | 7.25 | 2.18 | 3.3× | 1.07 | 0.56 | 1.9× |
 | Octuple | 5.37 | 1.39 | 3.9× | 1.17 | 0.42 | 2.8× |
+
+## Parsing, dataset tokenization and training
+
+The [workload runner](workloads.py) compares MidiTok 3.1.1 from `src/`
+with 4.0.0a1 on an Apple M4 Pro running macOS 27.2.1 arm64. Both environments
+used Python 3.14.3, NumPy 2.5.5 and Hugging Face Tokenizers 0.22.2, without
+PyTorch. The [CSV](native/workloads-macos-arm64.csv) reports medians of
+seven fresh processes per case, alternating build order. Times exclude
+interpreter startup, imports and correctness checks.
+
+### MIDI parsing
+
+The earlier 0.7.0 Python extension had `CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF`.
+Rebuilding [the pinned Symusic](../3rdparty/symusic) at `496fca4` with that
+setting reproduced the binary byte for byte. The default `ON` adds ThinLTO
+to the C++ core in Release builds with Apple Clang 21. On Maestro_7 this
+reduced the file read from 738 to 500 µs, within 2% of Symusic 0.6.0.
+Reading from bytes still took 11–20% longer than 0.6 on these fixtures.
+
+| Fixture | File 0.6 | File 0.7 off | File 0.7 on | Bytes 0.6 | Bytes 0.7 off | Bytes 0.7 on |
+|---|---:|---:|---:|---:|---:|---:|
+| POP909_008 | 47.9 | 59.2 | 44.3 | 30.2 | 48.7 | 33.4 |
+| Aicha | 158.0 | 231.8 | 166.1 | 140.5 | 231.7 | 168.5 |
+| Maestro_7 | 491.4 | 738.4 | 500.3 | 469.3 | 750.1 | 525.2 |
+
+Each cell is µs per call, using the median of nine batches of 64 after a
+warmup batch. File reads use `Score(path)` on 0.6 and `Score.read_midi(path)`
+on 0.7 with a warm filesystem cache. Bytes use `Score.from_midi(data)` with
+the file already in memory. The [score fields](../tests/tokenizer_parity.py)
+matched across both entry points and all three builds.
+
+MidiTok's native file APIs link a separate copy of the Symusic C++ library.
+Setting `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON` when configuring both the
+standalone library and the [benchmark executable](native/tokenizers.cpp)
+reduced file read time by 28–31% across the same three files. On Maestro_7
+it fell from 718 to 495 µs. These are medians of seven `bench_tokenizers REMI`
+runs per Release build, with identical IDs and decoded note counts.
+
+Two temporary changes isolated further costs in optimized 0.7 on Maestro_7.
+Borrowing immutable Python bytes in `register_scores.cpp` reduced the buffer
+time from 513 to 468 µs and left file reads nearly unchanged. Forcing Clang
+to inline MiniMidi's `Cursor` methods `read_event`, `read_channel`, `read_status`
+and `read_vlq` reduced file reads from 480 to 439 µs. These were separate
+experiments against a relinked control, with seven runs of nine 48-call
+batches. The tables use unmodified sources.
+
+### Dataset tokenization
+
+Default REMI produced 653,466 IDs from 172,502 notes across 28 nonempty MIDI
+files in `tests/MIDIs_one_track` and `tests/MIDIs_multitrack`. The 224-file run
+uses eight copies under distinct paths to spread worker startup over more
+files and balance the 3.x process chunks. Each cell times one complete
+`tokenize_dataset` call in ms, including worker setup, reads and JSON writes.
+3.x uses processes for parallel work and 4.x uses C++ threads.
+
+| Files | Version | 1 worker | 2 workers | 4 workers | 8 workers | 1 to 8 speedup |
+|---:|---|---:|---:|---:|---:|---:|
+| 28 | 3.x | 553.9 | 507.1 | 383.0 | 373.1 | 1.48× |
+| 28 | 4.x | 39.3 | 19.0 | 10.2 | 7.2 | 5.49× |
+| 224 | 3.x | 4,163.1 | 2,265.6 | 1,258.2 | 784.9 | 5.30× |
+| 224 | 4.x | 287.9 | 146.7 | 76.7 | 42.7 | 6.75× |
+
+The runner reloads each output and compares every per-track ID against
+serial 3.x. Both versions use `save_programs=False` because Symusic 0.7
+returns extra control-only tracks on four files. A separate check with
+`use_programs=True` also found a different ordering of simultaneous notes
+on `What a Fool Believes.mid`. The 28 per-track outputs total 2.93 MiB
+in 3.x and 7.93 MiB in the indented, versioned 4.x format.
+
+### Subword training
+
+Training on the same preloaded bars took similar time in both versions.
+Starting from MIDI files, 4.x sped up BPE and WordPiece by about 4.9×.
+Unigram spent most of its time fitting the model in both versions.
+
+| Input | Model | 3.x ms | 4.x ms | Speedup | 3.x peak MiB | 4.x peak MiB |
+|---|---|---:|---:|---:|---:|---:|
+| Bars | BPE | 126.6 | 122.9 | 1.03× | 113.2 | 92.0 |
+| Bars | Unigram | 6,740.1 | 6,638.8 | 1.02× | 265.3 | 261.8 |
+| Bars | WordPiece | 121.8 | 123.6 | 0.99× | 112.0 | 92.2 |
+| MIDI | BPE | 704.6 | 144.6 | 4.87× | 121.2 | 113.7 |
+| MIDI | Unigram | 7,422.5 | 6,682.1 | 1.11× | 276.0 | 268.3 |
+| MIDI | WordPiece | 702.0 | 144.7 | 4.85× | 121.8 | 113.8 |
+
+Peak RSS covers the whole process through the return of `train()`, including
+imports and any preloaded bars. Before training, 4.x already used about
+20 MiB less than 3.x (see `before_mib` in the CSV). This accounts for most
+of the peak difference on preloaded BPE and WordPiece. Each trainer ran with
+`TOKENIZERS_PARALLELISM=false` and `RAYON_NUM_THREADS=1`.
+
+Both versions used the same 28 files, 357 base tokens and a target vocabulary
+of 1,024. To isolate training, the runner first verifies the base mapping
+and all 17,036 nonempty bars from both `TokTrainingIterator` implementations.
+It then gives both trainers identical, preloaded lists of bar strings with
+`encode_ids_split="no"`. The MIDI rows time `train(files_paths=...)` with
+bar splitting enabled, including parsing and REMI encoding. This path also
+adds a Metaspace marker in 3.x.
+
+Both BPE and WordPiece used a minimum frequency of 2 and empty continuation
+prefixes. BPE used an empty suffix. WordPiece allowed 400 characters per
+word, above the longest bar of 370. Both learned exactly the same token-to-ID
+maps across versions on the preloaded bars. Unigram used a shrinking factor
+of 0.75, two sub-iterations and a maximum piece length of 16. The runner
+checks the final size for every model. Unigram can reorder IDs, and 3.x
+represents its special tokens as three symbols where 4.x uses one.
+In a separate round-trip check, all three models recovered all 653,466
+base IDs in both versions for both input formats.
+
+### Reproduce the workloads
+
+From the repository root on macOS or Linux, initialize submodules and install
+the [wheel build prerequisites](../PORTING.md#python-wheel). Use clean
+environments to avoid loading optional dependencies during RSS measurements.
+
+```sh
+dir=build/perf
+if [ "$(uname -s)" = Darwin ]; then
+  export MACOSX_DEPLOYMENT_TARGET=13.0
+fi
+uv venv --python 3.14 "$dir/ref"
+uv pip install --python "$dir/ref/bin/python" ./src symusic==0.6.0 \
+  tokenizers==0.22.2 numpy==2.5.5
+uv build --wheel --python 3.14 --out-dir "$dir"
+for ipo in ON OFF; do
+  uv venv --python 3.14 "$dir/$ipo"
+  uv pip install --python "$dir/$ipo/bin/python" \
+    -Ccmake.define.CMAKE_INTERPROCEDURAL_OPTIMIZATION="$ipo" \
+    ./3rdparty/symusic numpy==2.5.5 "$dir"/miditok-*-cp314-*.whl
+done
+"$dir/ON/bin/python" -m benchmarks.workloads "$dir/ref/bin/python" \
+  --no-ipo "$dir/OFF/bin/python" --runs 7 > workloads.csv
+```
+
+Use `--only parse`, `--only dataset` or `--only train` for one workload.
+The `OFF` environment and `--no-ipo` are optional for a two-build comparison.
 
 ## Standalone C++ footprint
 
