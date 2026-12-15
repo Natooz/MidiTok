@@ -2,6 +2,14 @@ cmake_minimum_required(VERSION 3.21)
 project(miditok VERSION 4.0.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
+# Configure bundled Symusic and MidiTok together. Respect parent builds and
+# explicit IPO settings, including toolchains that opt out of LTO.
+if(PROJECT_IS_TOP_LEVEL AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION
+   AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE LANGUAGES CXX)
+endif()
+
 option(MIDITOK_BUILD_PYTHON "Build the Python package" OFF)
 if(MIDITOK_BUILD_PYTHON)
     # Keep the wheel's statically linked Symusic symbols local. On macOS an

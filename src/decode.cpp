@@ -40,18 +40,12 @@ Score MusicTokenizer::tokens_to_score(const std::vector<TokSequence>& streams,
     Score score(tpq);
     for (std::size_t s = 0; s < streams.size(); ++s) {
         const auto& ids = streams[s].ids;
-        int program = 0;
-        if (!one_token_stream() && !programs.empty()) {
-            const auto [p, drums] = programs.at(s);
-            program = drums ? -1 : p;
-            if (program < -1 || program > 127)
-                throw std::invalid_argument("Invalid program");
-        }
+        auto [program, drum_kit] = stream_program(programs, s, one_token_stream());
         std::map<int, std::size_t> tracks;
         auto track = [&](int p) -> Track& {
             auto [it, inserted] = tracks.emplace(one_token_stream() ? p : 0, score.tracks.size());
             if (inserted)
-                add_decoded_track(score, p);
+                add_decoded_track(score, p, drum_kit);
             return score.tracks[it->second];
         };
         // Overlapping attacks of the same pitch are released in FIFO order.

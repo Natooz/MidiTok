@@ -11,12 +11,63 @@ import pytest
 from symusic import ControlChange, Note, Score, Track
 
 from miditok import REMI, TSD, Octuple, TokenizerConfig, TokSequence
-from miditok.utils import filter_dataset, merge_tracks_per_class
+from miditok.utils import (
+    filter_dataset,
+    get_average_num_tokens_per_note,
+    get_score_programs,
+    merge_tracks_per_class,
+)
 
 if TYPE_CHECKING:
     from symusic import Tick
 
 FIXTURES = Path(__file__).parents[1]
+
+
+@pytest.mark.parametrize("kind", [REMI, Octuple])
+def test_dataset_programs(tmp_path: Path, kind: type[REMI | Octuple]) -> None:
+    """Keep instrument and drum kit metadata aligned after removing unused tracks."""
+    tokenizer = kind(TokenizerConfig(max_bar_embedding=2048))
+    paths = [
+        FIXTURES / "MIDIs_multitrack" / name
+        for name in ("Aicha.mid", "What a Fool Believes.mid")
+    ]
+    tokenizer.tokenize_dataset(paths, tmp_path, parallel_workers_size=2)
+    for path in paths:
+        # Aicha starts with lyrics. What a Fool Believes has interleaved bank selects.
+        tracks = [track for track in Score.read_midi(path).tracks if track.notes]
+        saved = tmp_path / path.with_suffix(".json").name
+        streams = tokenizer.load_tokens(saved)
+        assert isinstance(streams, list)
+        programs = json.loads(saved.read_bytes())["programs"]
+        assert len(streams) == len(programs) == len(tracks)
+        assert programs == [[track.program, track.is_drum] for track in tracks]
+        decoded = tokenizer.decode(streams, programs=programs)
+        assert get_score_programs(decoded) == [(p, drum) for p, drum in programs]
+
+
+def test_filtered_tracks(tmp_path: Path) -> None:
+    """Keep enabled controls and count notes on the tracks that produced the IDs."""
+    path = tmp_path / "filtered.mid"
+    Score(
+        tpq=480,
+        tracks=[
+            Track(program=1, controls=[ControlChange(0, 7, 100)]),
+            Track(program=2, notes=[Note(0, 120, 10, 80)]),
+            Track(program=3, controls=[ControlChange(0, 1, 100)]),
+            Track(program=4, notes=[Note(0, 120, 60, 80)]),
+        ],
+    ).write_midi(path)
+    tokenizer = REMI(
+        TokenizerConfig(use_control_changes=True, control_change_numbers=[1])
+    )
+    tokenizer.tokenize_dataset([path], tmp_path, parallel_workers_size=1)
+    saved = tmp_path / "filtered.json"
+    assert json.loads(saved.read_bytes())["programs"] == [[3, False], [4, False]]
+    streams = tokenizer.load_tokens(saved)
+    assert isinstance(streams, list)
+    assert streams == tokenizer.encode(path)
+    assert get_average_num_tokens_per_note(tokenizer, [path]) == len(streams[1])
 
 
 def test_parallel_validation(tmp_path: Path) -> None:

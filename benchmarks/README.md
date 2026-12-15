@@ -127,11 +127,15 @@ the file already in memory. The [score fields](../tests/tokenizer_parity.py)
 matched across both entry points and all three builds.
 
 MidiTok's native file APIs link a separate copy of the Symusic C++ library.
-Setting `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON` when configuring both the
-standalone library and the [benchmark executable](native/tokenizers.cpp)
-reduced file read time by 28–31% across the same three files. On Maestro_7
-it fell from 718 to 495 µs. These are medians of seven `bench_tokenizers REMI`
-runs per Release build, with identical IDs and decoded note counts.
+Standalone and wheel Release builds now enable LTO for MidiTok and bundled
+Symusic when supported. The Python Symusic package controls its own build.
+
+With the [benchmark executable](native/tokenizers.cpp) built using the same
+flags each time, switching the standalone library from LTO off to the Release
+default reduced file read time by 28–31%. POP909_008 went from 55.5 to 39.7 µs,
+Aicha from 236.5 to 163.9 µs and Maestro_7 from 725.2 to 503.2 µs. These are
+medians of seven alternating `bench_tokenizers REMI` runs per build, with
+identical IDs and decoded note counts.
 
 Two temporary changes isolated further costs in optimized 0.7 on Maestro_7.
 Borrowing immutable Python bytes in `register_scores.cpp` reduced the buffer
@@ -158,11 +162,13 @@ files and balance the 3.x process chunks. Each cell times one complete
 | 224 | 4.x | 287.9 | 146.7 | 76.7 | 42.7 | 6.75× |
 
 The runner reloads each output and compares every per-track ID against
-serial 3.x. Both versions use `save_programs=False` because Symusic 0.7
-returns extra control-only tracks on four files. A separate check with
-`use_programs=True` also found a different ordering of simultaneous notes
-on `What a Fool Believes.mid`. The 28 per-track outputs total 2.93 MiB
-in 3.x and 7.93 MiB in the indented, versioned 4.x format.
+serial 3.x. Both versions use `save_programs=False` for the timings. The 28
+outputs total 2.93 MiB in 3.x and 7.93 MiB in the indented, versioned 4.x format.
+
+With program saving enabled, a separate check verified that 4.x recovered
+the instrument and drum kit assignments for all 143 tracks with both one
+and eight workers. Combined REMI IDs (`use_programs=True`) matched 3.x on
+all 28 files, including simultaneous notes on `What a Fool Believes.mid`.
 
 ### Subword training
 
@@ -208,6 +214,8 @@ base IDs in both versions for both input formats.
 From the repository root on macOS or Linux, initialize submodules and install
 the [wheel build prerequisites](../PORTING.md#python-wheel). Use clean
 environments to avoid loading optional dependencies during RSS measurements.
+The recorded dataset and training runs predate automatic Release LTO.
+Omit the `OFF` flag on `uv build` to benchmark current MidiTok defaults.
 
 ```sh
 dir=build/perf
@@ -217,7 +225,8 @@ fi
 uv venv --python 3.14 "$dir/ref"
 uv pip install --python "$dir/ref/bin/python" ./src symusic==0.6.0 \
   tokenizers==0.22.2 numpy==2.5.5
-uv build --wheel --python 3.14 --out-dir "$dir"
+uv build --wheel --python 3.14 --out-dir "$dir" \
+  -Ccmake.define.CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
 for ipo in ON OFF; do
   uv venv --python 3.14 "$dir/$ipo"
   uv pip install --python "$dir/$ipo/bin/python" \
@@ -242,29 +251,33 @@ own compiler, runtime and allocator.
 ### Binary size
 
 Apple Clang 21 and CMake 4.4.5, with linker dead stripping enabled.
-Sizes are KiB on disk. Only the executable needs to ship on this host.
+Sizes are KiB on disk. ThinLTO increases the size of the static archives
+and reduces the final executable by 3 KiB. Only the executable needs to ship
+on this host.
 
 | Build | libmiditok.a | libsymusic.a | Executable | Stripped executable |
 |---|---:|---:|---:|---:|
-| Release (`-O3`) | 2,105.3 | 2,756.9 | 390.5 | 307.3 |
-| MinSizeRel (`-Os`) | 2,436.5 | 2,857.9 | 410.8 | 261.1 |
+| Release (`-O3`, ThinLTO) | 4,051.8 | 4,788.6 | 363.3 | 304.4 |
+| Release (`-O3`, LTO off) | 2,108.7 | 2,756.9 | 390.5 | 307.3 |
+| MinSizeRel (`-Os`) | 2,438.0 | 2,857.9 | 410.5 | 261.1 |
 
 ### Peak memory
 
 Each measurement is the median peak resident set size (RSS) in MiB across
-nine fresh processes using the stripped executable. Startup used 1.73 MiB
-and REMI initialization used 1.97 MiB in both builds. REMI uses its defaults
-with only `use_programs` enabled, producing one stream. The timing benchmark
-above enables additional event types.
+nine fresh processes using the stripped executable. Release with ThinLTO
+used 1.75 MiB at startup and 2.02 MiB after initializing REMI. MinSizeRel
+used 1.73 and 1.97 MiB respectively. REMI uses its defaults with only
+`use_programs` enabled, producing one stream. The timing benchmark above
+enables additional event types.
 
 | Build | MIDI | Notes | IDs | Read | IDs only | Full | IDs + decode | Full + decode |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Release | POP909_008 | 1,661 | 7,697 | 2.22 | 2.70 | 3.66 | 2.70 | 3.67 |
-| Release | Aicha | 6,760 | 28,999 | 2.53 | 4.16 | 7.73 | 4.27 | 7.81 |
-| Release | Maestro_7 | 20,450 | 93,899 | 3.03 | 7.39 | 18.95 | 7.58 | 19.16 |
-| MinSizeRel | POP909_008 | 1,661 | 7,697 | 2.20 | 2.67 | 3.62 | 2.69 | 3.64 |
-| MinSizeRel | Aicha | 6,760 | 28,999 | 2.55 | 4.12 | 7.72 | 4.19 | 7.80 |
-| MinSizeRel | Maestro_7 | 20,450 | 93,899 | 3.00 | 7.36 | 18.92 | 7.55 | 19.11 |
+| Release | POP909_008 | 1,661 | 7,697 | 2.22 | 2.72 | 3.67 | 2.78 | 3.73 |
+| Release | Aicha | 6,760 | 28,999 | 2.56 | 4.17 | 7.75 | 4.28 | 7.91 |
+| Release | Maestro_7 | 20,450 | 93,899 | 3.03 | 7.41 | 18.97 | 7.67 | 19.23 |
+| MinSizeRel | POP909_008 | 1,661 | 7,697 | 2.22 | 2.67 | 3.62 | 2.69 | 3.64 |
+| MinSizeRel | Aicha | 6,760 | 28,999 | 2.56 | 4.11 | 7.69 | 4.19 | 7.77 |
+| MinSizeRel | Maestro_7 | 20,450 | 93,899 | 3.02 | 7.38 | 18.92 | 7.56 | 19.12 |
 
 Peaks include the process runtime, tokenizer, input score and all work
 through the named stage. Decoding keeps the input score and encoded stream
@@ -275,7 +288,9 @@ by 61% compared with `encode()` by skipping token labels and events.
 ### Reproduce on macOS
 
 Run from the repository root with submodules initialized. Repeat with
-`config=Release`. The two builds use separate installation prefixes.
+`config=Release`. To compare with LTO disabled, pass
+`-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF` to the library configuration
+in a separate build directory.
 
 ```sh
 config=MinSizeRel

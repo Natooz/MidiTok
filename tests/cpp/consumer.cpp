@@ -142,6 +142,16 @@ int main(int argc, char** argv) {
 
     score.tracks.emplace_back("Guitar", 24).notes.emplace_back(0, 480, 61, 64);
     config.use_programs = true;
+    // Ignored tracks must neither reserve a program's position nor sort a chord.
+    auto chord = score;
+    chord.tracks.back().notes.emplace_back(0, 240, 60, 64);
+    miditok::REMI combined_remi(config);
+    const auto chord_ids = combined_remi.encode_ids(chord).at(0).ids;
+    chord.tracks.emplace(chord.tracks.begin(), "Bank", 24)->controls.emplace_back(0, 0, 0);
+    chord.tracks.emplace_back("Out of range", 24).notes.emplace_back(0, 120, 10, 64);
+    if (combined_remi.encode_ids(chord).at(0).ids != chord_ids)
+        throw std::runtime_error("Ignored tracks changed combined event order");
+
     for (bool combined : {true, false}) {
         config.one_token_stream_for_programs = combined;
         miditok::REMI multi(config);

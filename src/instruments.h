@@ -1,11 +1,23 @@
 #pragma once
 #include <miditok/miditok.h>
+#include <stdexcept>
 
 namespace miditok::detail {
 inline constexpr std::array pitch_classes{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
+/// Return the token program and MIDI drum kit for an independent stream.
+/// Combined streams carry their programs in the tokens and default to kit 0.
+inline std::pair<int, int> stream_program(const Programs& programs, std::size_t index, bool combined) {
+    if (combined || programs.empty())
+        return {0, 0};
+    const auto [program, drums] = programs.at(index);
+    if (program < -1 || program > 127)
+        throw std::invalid_argument("Invalid program");
+    return {drums ? -1 : program, drums && program >= 0 ? program : 0};
+}
+
 /// Name decoded tracks from the General MIDI program, reserving -1 for drums.
-inline void add_decoded_track(Score& score, int program) {
+inline void add_decoded_track(Score& score, int program, int drum_kit = 0) {
     static constexpr std::array names{
         "Acoustic Grand Piano",
         "Bright Acoustic Piano",
@@ -137,7 +149,7 @@ inline void add_decoded_track(Score& score, int program) {
         "Gunshot, Machine Gun, Lasergun, Explosion"
     };
     score.tracks.emplace_back(program == -1 ? "Drums" : names.at(program),
-                              program == -1 ? 0 : program, program == -1);
+                              program == -1 ? drum_kit : program, program == -1);
 }
 
 // Inclusive General MIDI ranges in program order, checked against MIDI_INSTRUMENTS.
