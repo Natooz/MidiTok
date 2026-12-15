@@ -11,8 +11,19 @@ from statistics import median
 from time import perf_counter_ns
 from typing import TYPE_CHECKING
 
+from symusic import Score
+
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import Any
+
+FIXTURE_ROOT = Path(__file__).resolve().parents[1] / "tests"
+MIDI_FIXTURES = (
+    FIXTURE_ROOT / "MIDIs_one_track/POP909_008.mid",
+    FIXTURE_ROOT / "MIDIs_multitrack/Aicha.mid",
+    FIXTURE_ROOT / "MIDIs_one_track/Maestro_7.mid",
+)
+read_midi = Score.read_midi if hasattr(Score, "read_midi") else Score
 
 
 def median_ms(operation: Callable[[], object]) -> float:
@@ -33,8 +44,6 @@ def measure_python(path: Path, kind: str, major: str) -> None:
     import resource
     from importlib.metadata import version
 
-    from symusic import Score
-
     import miditok
     from tests.tokenizer_parity import NATIVE, score_data
 
@@ -42,7 +51,7 @@ def measure_python(path: Path, kind: str, major: str) -> None:
         message = f"Expected MidiTok {major}.x in {sys.executable}"
         raise ValueError(message)
     expressive = kind in {"REMI", "TSD", "MIDILike"}
-    options = {}
+    options: dict[str, Any] = {}
     if kind == "MMM":
         options["base_tokenizer"] = "TSD"
     elif kind == "PerTok":
@@ -65,8 +74,7 @@ def measure_python(path: Path, kind: str, major: str) -> None:
             **options,
         )
     )
-    read = Score.read_midi if NATIVE else Score
-    score = read(path)
+    score = read_midi(path)
     stream = tokenizer.encode(score)
     if NATIVE:
         ids = tokenizer.encode_ids(score)
@@ -75,7 +83,7 @@ def measure_python(path: Path, kind: str, major: str) -> None:
             raise ValueError(message)
         del ids
     measurements = [
-        median_ms(lambda: read(path)),
+        median_ms(lambda: read_midi(path)),
         median_ms(lambda: Score.from_arrow(score)) if NATIVE else None,
         median_ms(lambda: tokenizer.preprocess_score(score)),
         median_ms(lambda: tokenizer.encode(score)),
@@ -93,17 +101,11 @@ def compare(reference: str, cpp: str, kinds: list[str]) -> None:
     """Reject differing inputs or IDs before printing per-fixture CSV rows."""
     from itertools import product
 
-    root = Path(__file__).resolve().parents[1] / "tests"
     print(  # noqa: T201
         "tokenizer,fixture,implementation,steps,parse_ms,arrow_ms,preprocess_ms,"
         "encode_ms,encode_ids_ms,decode_ms,encode_with_events_ms,peak_mib"
     )
-    paths = (
-        root / "MIDIs_one_track/POP909_008.mid",
-        root / "MIDIs_multitrack/Aicha.mid",
-        root / "MIDIs_one_track/Maestro_7.mid",
-    )
-    for kind, path in product(kinds, paths):
+    for kind, path in product(kinds, MIDI_FIXTURES):
         original, wheel = (
             json.loads(
                 subprocess.check_output(  # noqa: S603
@@ -126,19 +128,21 @@ def compare(reference: str, cpp: str, kinds: list[str]) -> None:
         if not isinstance(wheel[2][0], list):
             ids = ids[0]
         *times, notes = map(float, stats.split())
-        times.insert(-1, None)  # Standalone C++ already constructs events in encode.
         if original[1:] != wheel[1:] or notes != wheel[1] or ids != wheel[2]:
             message = f"Score, IDs or note count differ for {kind} on {path.name}"
             raise ValueError(message)
         for label, values in (("3.x", original[0]), ("4.x", wheel[0]), ("C++", times)):
             *stages, peak = values
+            timings = ["" if t is None else f"{t:.4f}" for t in stages]
+            if label == "C++":
+                timings.append("")  # C++ already constructs events in encode.
             peak /= 1024**2 if sys.platform == "darwin" else 1024
             print(  # noqa: T201
                 kind,
                 path.stem,
                 label,
                 len(wheel[2]),
-                *("" if t is None else f"{t:.4f}" for t in stages),
+                *timings,
                 f"{peak:.1f}",
                 sep=",",
                 flush=True,

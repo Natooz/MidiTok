@@ -438,11 +438,16 @@ python -m sphinx -W -E -b html docs docs/_build/html
   and decoded scores against the 3.x reference.
 - [x] Defer Python event construction until first access. Measure encoding
   with and without event access and verify edits and serialization.
-- [ ] Investigate the MIDI parsing slowdown observed with Symusic 0.7
-  using the same fixtures as the 0.6 baseline.
-- [ ] Benchmark serial and parallel dataset tokenization on the same corpus.
-- [ ] Compare BPE, Unigram and WordPiece training time and peak memory
-  against 3.x using matching inputs and trainer settings.
+- [x] [Compare Symusic 0.6 and 0.7 MIDI parsing](benchmarks/README.md#midi-parsing)
+  on the original three fixtures. Restoring the default ThinLTO build cut
+  the Maestro_7 file read from 738 to 500 µs, versus 491 µs on 0.6.
+- [x] [Benchmark serial and parallel dataset tokenization](benchmarks/README.md#dataset-tokenization).
+  Eight workers sped up 4.x by 5.49× on 28 files and 6.75× on eight copies
+  of the same corpus. All saved per-track IDs matched serial 3.x.
+- [x] [Compare BPE, Unigram and WordPiece training time and peak RSS](benchmarks/README.md#subword-training)
+  with 3.x on identical bars and on MIDI files. Both versions trained at
+  similar speeds on prepared bars. From MIDI, 4.x was 4.87× faster for BPE,
+  1.11× for Unigram and 4.85× for WordPiece.
 - [x] Measure [standalone binary size and peak memory](benchmarks/README.md#standalone-c-footprint)
   for the C++-only base build. On macOS arm64, the stripped MinSizeRel
   REMI executable was 261 KiB. Peak RSS for IDs-only encoding ranged from
