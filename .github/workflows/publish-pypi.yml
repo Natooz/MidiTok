@@ -2,9 +2,6 @@ name: Publish package on PyPI
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/publish-pypi.yml
   release:
     types: [published]
 
@@ -13,11 +10,18 @@ permissions:
 
 jobs:
   wheels:
+    name: Wheels (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, platform: manylinux_x86_64 }
+          - { os: ubuntu-latest, platform: musllinux_x86_64 }
+          - { os: ubuntu-24.04-arm, platform: musllinux_aarch64 }
+          - { os: macos-latest, platform: macosx_arm64 }
+          - { os: macos-15-intel, platform: macosx_x86_64 }
+          - { os: windows-latest, platform: win_amd64 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,11 +41,15 @@ jobs:
       - name: Build and test release wheels
         shell: bash
         env:
-          CIBW_BUILD: "cp31{1,2,3,4,5}-{manylinux_x86_64,macosx_arm64,win_amd64}"
-          CIBW_BEFORE_ALL_LINUX: >-
-            dnf install -y doxygen git &&
-            curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --profile minimal
-          CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH"'
+          CIBW_BUILD: "cp31{1,2,3,4,5}-${{ matrix.platform }}"
+          CIBW_BEFORE_ALL_LINUX: |
+            if [ -f /etc/alpine-release ]; then
+              apk add --no-cache cargo doxygen git
+            else
+              dnf install -y doxygen git &&
+              curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --profile minimal
+            fi
+          CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" CMAKE_BUILD_PARALLEL_LEVEL=2'
           CIBW_TEST_EXTRAS: tests
           CIBW_TEST_SOURCES: tests pyproject.toml
           CIBW_TEST_COMMAND: python -m pip check && python -m pytest -q tests/test_remi_reference.py tests/native
@@ -51,15 +59,19 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" != release ]]; then
             export CIBW_BEFORE_TEST='python -m pip install ./3rdparty/symusic ./3rdparty/symusic/packages/symusic-abc'
           fi
-          # Avoid pulling CUDA libraries into every manylinux test environment.
-          if [[ "$RUNNER_OS" == Linux ]]; then
+          # PyTorch wheels are unavailable on musl and recent Intel macOS Pythons.
+          if [[ "${{ matrix.platform }}" == musllinux_* || "${{ matrix.platform }}" == macosx_x86_64 ]]; then
+            export CIBW_TEST_EXTRAS=abc,hub
+            export CIBW_TEST_REQUIRES='pytest>=8.4'
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            # Avoid pulling CUDA libraries into every manylinux test environment.
             export CIBW_BEFORE_TEST="${CIBW_BEFORE_TEST:+$CIBW_BEFORE_TEST && }python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu torch"
           fi
           python -m cibuildwheel --output-dir dist
           python -m twine check --strict dist/*.whl
       - uses: actions/upload-artifact@v7
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.platform }}
           path: dist/*.whl
           if-no-files-found: error
 

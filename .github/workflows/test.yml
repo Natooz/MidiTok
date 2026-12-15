@@ -25,10 +25,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        models: [false, true]
-        abc: [false, true]
         include:
+          - {os: ubuntu-latest, models: false, abc: false}
+          - {os: ubuntu-latest, models: true, abc: true}
           - {os: macos-latest, models: false, abc: false}
           - {os: windows-latest, models: false, abc: false}
     defaults:

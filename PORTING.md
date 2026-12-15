@@ -420,8 +420,17 @@ python -m sphinx -W -E -b html docs docs/_build/html
 
 ### Release readiness
 
-- [x] Require Python 3.11 or newer in package metadata and CMake. Check that
-  cibuildwheel selects five wheels per platform for Python 3.11–3.15.
+- [x] Require Python 3.11 or newer in package metadata and CMake.
+- [x] Check that cibuildwheel selects 30 wheels for CPython 3.11–3.15 across
+  manylinux x86_64, musllinux x86_64 and aarch64, macOS arm64 and x86_64,
+  and Windows x86_64.
+- [x] Build and test the 15 musllinux and Intel macOS wheels locally. Each
+  passed 134 tests and strict Twine checks. These jobs skip the three dataset
+  cases that require PyTorch. The five macOS arm64 wheels passed all 137 tests.
+- [ ] Manually run the [publishing workflow](.github/workflows/publish-pypi.yml)
+  and confirm it produces five tested wheels per platform and one sdist.
+  Manual runs use the pinned Symusic sources and skip the upload. Only
+  publishing a GitHub release triggers an upload to PyPI.
 - [x] Verify the [3.10 and 3.14 CI run](https://github.com/Natooz/MidiTok/actions/runs/49277588841)
   on Linux, macOS and Windows. Each job passed 133 native tests. Linux and
   macOS passed 6,731 compatibility cases and Windows passed 6,728.
@@ -436,8 +445,6 @@ python -m sphinx -W -E -b html docs docs/_build/html
   installs, MIDI round trips, test dependencies and all 18 cibuildwheel selectors.
 - [x] Confirm the [original publishing dry run](https://github.com/Natooz/MidiTok/actions/runs/49534768832)
   produced six tested wheels per platform and one sdist for Python 3.10–3.15.
-  Manual runs and PRs changing the [publishing workflow](.github/workflows/publish-pypi.yml)
-  use the pinned Symusic sources and skip the upload.
 - [x] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
   The private `Natooz/MidiTok-tests` upload and fresh download passed.
 - [ ] Confirm [Symusic](https://pypi.org/project/symusic/) 0.7 or newer and

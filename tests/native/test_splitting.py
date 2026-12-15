@@ -12,7 +12,6 @@ import pytest
 from symusic import Note, Score, Track
 
 from miditok import TSD, MuMIDI, Octuple, TokenizerConfig, TokSequence
-from miditok.pytorch_data import DataCollator, DatasetJSON, DatasetMIDI
 from miditok.utils import (
     get_average_num_tokens_per_note,
     split_files_for_training,
@@ -62,6 +61,9 @@ def test_density_and_ticks(score: Score[Tick]) -> None:
 
 def test_training_chunks(tmp_path: Path, score: Score[Tick]) -> None:
     """Check the cache and BOS/EOS placement with both dataset loading modes."""
+    pytest.importorskip("torch")
+    from miditok.pytorch_data import DatasetMIDI
+
     path = tmp_path / "song.mid"
     score.write_midi(path)
     tokenizer = TSD(TokenizerConfig(use_programs=True))
@@ -149,6 +151,9 @@ def test_compound_chunks(
         rows.extend(chunk.ids)
     assert rows == original.ids
     if cls is Octuple:
+        pytest.importorskip("torch")
+        from miditok.pytorch_data import DatasetJSON
+
         data = DatasetJSON(paths, 5, bos_token_id=0, eos_token_id=2)
         sample = data[0]["input_ids"].tolist()
         assert isinstance(rows[0], list)
@@ -157,6 +162,9 @@ def test_compound_chunks(
 
 def test_multistream_training(tmp_path: Path, score: Score[Tick]) -> None:
     """Keep track metadata with its stream and ignore unreadable samples together."""
+    pytest.importorskip("torch")
+    from miditok.pytorch_data import DataCollator, DatasetJSON
+
     score.tracks.append(Track(program=40, notes=[Note(0, 100, 70, 90)]))
     tokenizer = TSD()
     path = tmp_path / "song.json"
