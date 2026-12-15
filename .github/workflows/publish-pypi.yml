@@ -37,7 +37,7 @@ jobs:
       - name: Build and test release wheels
         shell: bash
         env:
-          CIBW_BUILD: "cp31{0,1,2,3,4,5}-{manylinux_x86_64,macosx_arm64,win_amd64}"
+          CIBW_BUILD: "cp31{1,2,3,4,5}-{manylinux_x86_64,macosx_arm64,win_amd64}"
           CIBW_BEFORE_ALL_LINUX: >-
             dnf install -y doxygen git &&
             curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --profile minimal

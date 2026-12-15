@@ -14,10 +14,12 @@ from miditok.data_augmentation import (
     augment_score_multiple_offsets,
 )
 
-from .utils_tests import HERE, NATIVE
+from .utils_tests import HERE
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from symusic import Tick
 
 
 @pytest.mark.parametrize("data_path", [HERE / "MIDIs_multitrack"])
@@ -36,7 +38,6 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
 
     aug_midi_paths = list(midi_aug_path.glob("**/*.mid"))
     assert any("#" in path.stem for path in aug_midi_paths)
-    read_midi = Score.read_midi if NATIVE else Score
     for aug_midi_path in tqdm(
         aug_midi_paths, desc="CHECKING DATA AUGMENTATION ON MIDIS"
     ):
@@ -53,8 +54,8 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     offsets[pos] = int(offset_str[1:])
 
         # Loads MIDIs to compare
-        midi_aug = read_midi(aug_midi_path)
-        midi_ogi = read_midi(data_path / f"{original_stem}.mid")
+        midi_aug = Score.read_midi(aug_midi_path)
+        midi_ogi = Score.read_midi(data_path / f"{original_stem}.mid")
         min_duration_ticks = round(min_duration * midi_aug.tpq)
 
         # Compare them
@@ -101,11 +102,11 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     raise ValueError(msg)
 
 
-def _create_score(*tracks: tuple[int, bool, list[int]]) -> Score:
+def _create_score(*tracks: tuple[int, bool, list[int]]) -> Score[Tick]:
     """Create a score from tuples of program, is_drum and pitches."""
-    score = Score(480)
+    score = Score(tpq=480)
     for program, is_drum, pitches in tracks:
-        track = Track("", program, is_drum)
+        track = Track(program=program, is_drum=is_drum)
         for i, pitch in enumerate(pitches):
             track.notes.append(Note(i * 480, 480, pitch, 80))
         score.tracks.append(track)
@@ -146,7 +147,7 @@ def test_augment_score_optional_offsets(
 
 
 def test_augment_dataset_path_as_string(tmp_path: Path) -> None:
-    _create_score((0, False, [60, 64])).dump_midi(tmp_path / "file.mid")
+    _create_score((0, False, [60, 64])).write_midi(tmp_path / "file.mid")
     augment_dataset(str(tmp_path), pitch_offsets=[2], parallel_workers_size=1)
     assert (tmp_path / "file#p2.mid").is_file()
 

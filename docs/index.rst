@@ -13,7 +13,7 @@ or :doc:`migration` for an existing MidiTok 3 project.
 Install the Python alpha
 ------------------------
 
-Use Python 3.10 or newer in a fresh environment. To build the wheel from
+Use Python 3.11 or newer in a fresh environment. To build the wheel from
 the MidiTok 4 checkout, install a C++20 compiler, CMake, Doxygen and
 stable Rust with Cargo. Run these commands from the repository root
 to use the pinned Symusic 0.7 revision for both libraries.

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import warnings
 from copy import deepcopy
-from math import log2
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -399,9 +398,9 @@ class TokenizerConfig:
         use_pitchdrum_tokens: bool = USE_PITCHDRUM_TOKENS,
         default_note_duration: float = DEFAULT_NOTE_DURATION,
         beat_res_rest: dict[tuple[int, int], int] = BEAT_RES_REST,
-        chord_maps: dict[str, tuple] = CHORD_MAPS,
+        chord_maps: dict[str, tuple[int, ...]] = CHORD_MAPS,
         chord_tokens_with_root_note: bool = CHORD_TOKENS_WITH_ROOT_NOTE,
-        chord_unknown: tuple[int, int] = CHORD_UNKNOWN,
+        chord_unknown: tuple[int, int] | None = CHORD_UNKNOWN,
         num_tempos: int = NUM_TEMPOS,
         tempo_range: tuple[int, int] = TEMPO_RANGE,
         log_tempos: bool = LOG_TEMPOS,
@@ -475,7 +474,7 @@ class TokenizerConfig:
                     raise ValueError(msg)
         if use_time_signatures:
             for denominator in time_signature_range:
-                if not log2(denominator).is_integer():
+                if denominator <= 0 or denominator.bit_count() != 1:
                     msg = (
                         "`time_signature_range` contains an invalid time signature "
                         "denominator. MidiTok only supports powers of 2 denominators, "
@@ -575,11 +574,11 @@ class TokenizerConfig:
                 raise ValueError(msg)
 
         # Chord params
-        self.chord_maps: dict[str, tuple] = chord_maps
+        self.chord_maps = chord_maps
         # Tokens will look as "Chord_C:maj"
         self.chord_tokens_with_root_note: bool = chord_tokens_with_root_note
         # (3, 6) for chords between 3 and 5 notes
-        self.chord_unknown: tuple[int, int] = chord_unknown
+        self.chord_unknown = chord_unknown
 
         # Tempo params
         self.num_tempos: int = num_tempos
@@ -712,7 +711,7 @@ class TokenizerConfig:
             self.__serialize_dict(dict_config)
         return dict_config
 
-    def __serialize_dict(self, dict_: dict) -> None:
+    def __serialize_dict(self, dict_: dict[str, Any]) -> None:
         r"""
         Recursively convert non-json-serializable values of a dict to lists.
 

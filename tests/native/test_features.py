@@ -38,6 +38,7 @@ from miditok.attribute_controls import (
 )
 from miditok.constants import CHORD_MAPS
 from miditok.utils import detect_chords, get_score_ticks_per_beat, is_track_empty
+from tests.utils_tests import is_flat
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -134,6 +135,7 @@ def test_musical_events() -> None:
     seq = tokenizer.encode(prepared, no_preprocess_score=True)
     assert isinstance(seq, TokSequence)
     assert seq == tokenizer.encode(score)
+    assert is_flat(seq.tokens)
     assert {
         "Chord_maj",
         "PitchIntervalChord_4",
@@ -185,6 +187,7 @@ def test_pertok_grid(tmp_path: Path, positions: bool, microtiming: bool) -> None
     tracks = restored.encode(score)
     assert isinstance(tracks, list)
     (seq,) = tracks
+    assert is_flat(seq.tokens)
     assert seq.tokens[0] == ("Position_30" if positions else "TimeShift_0.30.120")
     assert seq.tokens.count("Duration_0.40.120") == len(onsets)
     assert seq.tokens.count("Bar_None") == 1
@@ -497,6 +500,7 @@ def test_attribute_controls() -> None:
     seq = tokenizer.encode(score, attribute_controls_indexes=selection)
     assert isinstance(seq, list)
     assert "ACTrackMood_Bright" in seq[0].tokens
+    assert is_flat(seq[0].tokens)
     assert seq[0].tokens.count("ACBarPhrase_Start") == 2
     assert "ACBarPitchClass_0" in seq[0].tokens
     assert tokenizer.decode(seq).tracks[0].notes[0].pitch == 60

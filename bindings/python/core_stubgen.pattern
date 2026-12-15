@@ -1,7 +1,7 @@
 ^miditok\._core\.__prefix__$:
-    \from collections.abc import Callable, Mapping, Sequence
+    \from collections.abc import Callable, Iterable, Mapping, Sequence
     \from pathlib import Path
-    \from typing import TypeVar
+    \from typing import Literal, TypeVar, overload
     \from os import PathLike
     \from numpy import int32, int64, uint32
     \from numpy.typing import ArrayLike, NDArray
@@ -10,6 +10,40 @@
     \from .attribute_controls import AttributeControl
     \from .classes import TokenizerConfig
     _T = TypeVar("_T")
+
+^miditok\._core\.get_num_notes_per_bar$:
+    @overload
+    def get_num_notes_per_bar(score: Score[Tick], tracks_indep: Literal[True]) -> list[list[int]]: ...
+    @overload
+    def get_num_notes_per_bar(score: Score[Tick], tracks_indep: Literal[False] = False) -> list[int]: ...
+    @overload
+    def get_num_notes_per_bar(score: Score[Tick], tracks_indep: bool) -> list[int] | list[list[int]]:
+        \doc
+
+^miditok\._core\.MusicTokenizer\.__call__$:
+    @overload
+    def __call__(self: BEAT | MuMIDI, obj: Score[Tick] | str | PathLike[str], /, *args, **kwargs) -> TokSequence: ...
+    @overload
+    def __call__(self, obj: Score[Tick] | str | PathLike[str], /, *args, **kwargs) -> TokSequence | list[TokSequence]: ...
+    @overload
+    def __call__(self, obj: TokSequence | Sequence[TokSequence] | list[str] | Sequence[int] | Sequence[Sequence[int]] | Sequence[Sequence[Sequence[int]]] | NDArray[uint32] | Sequence[NDArray[uint32]], /, *args, **kwargs) -> Score[Tick]: ...
+    @overload
+    def __call__(self, obj: object, /, *args, **kwargs) -> Score[Tick] | TokSequence | list[TokSequence]:
+        \doc
+
+^miditok\._core\.MusicTokenizer\._ids_to_bytes$:
+    @overload
+    def _ids_to_bytes(self, ids: Sequence[int], as_one_str: Literal[True]) -> str: ...
+    @overload
+    def _ids_to_bytes(self, ids: Sequence[int], as_one_str: Literal[False] = False) -> list[str]: ...
+    @overload
+    def _ids_to_bytes(self, ids: Sequence[int], as_one_str: bool) -> str | list[str]: ...
+
+^miditok\._core\.MusicTokenizer\._tokens_to_ids$:
+    @overload
+    def _tokens_to_ids(self, tokens: Sequence[str], /) -> list[int]: ...
+    @overload
+    def _tokens_to_ids(self, tokens: Sequence[list[str]], /) -> list[list[int]]: ...
 
 ^miditok\._core\.(CPWord|Octuple|MuMIDI)\.__suffix__$:
     def _create_base_vocabulary(self) -> list[list[str]]: ...

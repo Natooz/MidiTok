@@ -7,7 +7,6 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 import torch
-from torch import LongTensor
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -62,7 +61,9 @@ class DataCollator:
         self.labels_kwarg_name = labels_kwarg_name
         self.decoder_inputs_kwarg_name = decoder_inputs_kwarg_name
 
-    def __call__(self, batch: list[Mapping[str, Any]]) -> Mapping[str, LongTensor]:
+    def __call__(
+        self, batch: Sequence[Mapping[str, Any]]
+    ) -> Mapping[str, torch.Tensor]:
         """
         Collate the sequences of a batch, make them ready to be fed to a model.
 
@@ -70,9 +71,10 @@ class DataCollator:
             and optionally labels.
         :return: the output batch as a dictionary linking to input and optionally target
             tensors.
+        :raises TypeError: if shifting is requested without inputs or labels.
         """
         out_batch = {}
-        inputs = [None, None, None]  # x, x_dec, y
+        inputs: list[list[torch.Tensor] | None] = [None, None, None]  # x, x_dec, y
 
         # Drop unreadable samples as a unit so labels stay aligned with inputs.
         batch = [
@@ -116,9 +118,14 @@ class DataCollator:
 
         # Shift labels, otherwise it's handled by models
         if self.shift_labels:
+            if y is None or (x_dec is None and x is None):
+                msg = (
+                    "Shifting requires inputs and labels or copy_inputs_as_labels=True"
+                )
+                raise TypeError(msg)
             if x_dec is not None:
                 x_dec = x_dec[:, :-1]
-            else:
+            elif x is not None:
                 x = x[:, :-1]
             if y[0].dim() > 0:
                 y = y[:, 1:]
@@ -154,10 +161,10 @@ class DataCollator:
 
 
 def _pad_batch(
-    batch: Sequence[LongTensor],
+    batch: list[torch.Tensor],
     pad_token_id: int,
     pad_on_left: bool = False,
-) -> LongTensor:
+) -> torch.Tensor:
     r"""
     Pad sequences of a batch.
 
@@ -184,7 +191,7 @@ def _pad_batch(
     ).long()
 
 
-def _pad_left(batch: Sequence[LongTensor], pad_token_id: int) -> LongTensor:
+def _pad_left(batch: list[torch.Tensor], pad_token_id: int) -> torch.Tensor:
     r"""
     Pad sequences on the left, i.e. on the first indices.
 
@@ -196,8 +203,8 @@ def _pad_left(batch: Sequence[LongTensor], pad_token_id: int) -> LongTensor:
     :param pad_token_id: padding token id.
     :return: the batch sequences, padded into a unique Tensor.
     """
-    batch = [torch.flip(seq, dims=(0,)) for seq in batch]
-    batch = torch.nn.utils.rnn.pad_sequence(
-        batch, batch_first=True, padding_value=pad_token_id
+    reversed_batch = [torch.flip(seq, dims=(0,)) for seq in batch]
+    padded = torch.nn.utils.rnn.pad_sequence(
+        reversed_batch, batch_first=True, padding_value=pad_token_id
     )  # (N,T)
-    return torch.flip(batch, dims=(1,)).long()
+    return torch.flip(padded, dims=(1,)).long()

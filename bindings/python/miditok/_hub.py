@@ -14,7 +14,17 @@ from ._core import MusicTokenizer
 from .constants import DEFAULT_TOKENIZER_FILE_NAME
 
 if TYPE_CHECKING:
+    from typing import Protocol
+
     from .classes import TokenizerConfig
+
+    class _TokenizerConstructor(Protocol):
+        """A built-in tokenizer class that can load a saved artifact."""
+
+        __name__: str
+
+        def __call__(self, *, params: Path) -> MusicTokenizer: ...
+
 
 # Only dispatch to concrete tokenizer classes exported by the native module.
 _TOKENIZERS = {
@@ -26,7 +36,7 @@ _TOKENIZERS = {
 }
 
 
-def _saved_type(path: Path) -> tuple[type[MusicTokenizer], bool]:
+def _saved_type(path: Path) -> tuple[_TokenizerConstructor, bool]:
     """Identify a built-in tokenizer and whether it has a learned model."""
     with path.open(encoding="utf-8") as file:
         data = json.load(file)

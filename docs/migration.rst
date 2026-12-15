@@ -8,10 +8,10 @@ A token ID only has meaning with the vocabulary and model that produced it.
 Move to Symusic 0.7
 -------------------
 
-Follow the :doc:`installation instructions <index>` in a fresh Python 3.10+
+Follow the :doc:`installation instructions <index>` in a fresh Python 3.11+
 environment. The 4.x wheel requires Symusic 0.7 or newer. For a 3.x
-reference, install ``miditok==3.1.1`` with ``symusic==0.6.0`` in a separate
-environment.
+reference, install ``miditok==3.1.1``, ``symusic==0.6.0`` and
+``tokenizers==0.23.3`` in a separate environment.
 
 Use tick-based scores. Replace ``Score(path)`` and ``score.dump_midi(path)``
 with ``Score.read_midi(path)`` and ``score.write_midi(path)``. You can also

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from numpy.typing import NDArray
-    from symusic import Score, Track
+    from symusic import Score, Tick, Track
 
     from . import Event, MusicTokenizer
 
@@ -28,7 +28,7 @@ class AttributeControl(ABC):
     @abstractmethod
     def compute(
         self,
-        track: Track,
+        track: Track[Tick],
         time_division: int,
         ticks_bars: Sequence[int],
         ticks_beats: Sequence[int],
@@ -42,7 +42,7 @@ class BarAttributeControl(AttributeControl):
 
     def compute(
         self,
-        track: Track,
+        track: Track[Tick],
         time_division: int,
         ticks_bars: Sequence[int],
         ticks_beats: Sequence[int],
@@ -95,13 +95,20 @@ class _NativeControl(AttributeControl):
         self.tokenizer = tokenizer
         self.index = index
         self.name = name
+        vocab = tokenizer.vocab
+        fields = vocab if isinstance(vocab, list) else [vocab]
         super().__init__(
-            [label for label in tokenizer.vocab if label.startswith("AC" + name)]
+            [
+                label
+                for field in fields
+                for label in field
+                if label.startswith("AC" + name)
+            ]
         )
 
     def compute(
         self,
-        track: Track,
+        track: Track[Tick],
         time_division: int,
         ticks_bars: Sequence[int],
         ticks_beats: Sequence[int],
@@ -130,7 +137,7 @@ def _controls(
 
 
 def create_random_ac_indexes(
-    score: Score,
+    score: Score[Tick],
     attribute_controls: Sequence[AttributeControl],
     tracks_idx_ratio: float | tuple[float, float] | None = None,
     bars_idx_ratio: float | tuple[float, float] | None = None,
@@ -145,7 +152,7 @@ def create_random_ac_indexes(
     global_indexes = [i for i in range(len(attribute_controls)) if i not in local]
     selections = {}
     for i, track in enumerate(score.tracks):
-        selected = {}
+        selected: dict[int, bool | list[int]] = {}
         if tracks_idx_ratio:
             ratio = (
                 tracks_idx_ratio

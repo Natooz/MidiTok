@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from abc import ABC
-from functools import partial
+from collections.abc import Mapping
 from os import cpu_count
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, cast
 
-from torch import LongTensor
+from torch import LongTensor, Tensor
 from torch.utils.data import Dataset
 from tqdm import tqdm
 from tqdm.contrib.concurrent import process_map
@@ -21,15 +21,15 @@ from miditok.constants import (
 from miditok.tokenizer_training_iterator import _read_training_score
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
-    from symusic import Score
+    from symusic import Score, Tick
 
     from miditok import MusicTokenizer, TokSequence
 
 
-class _DatasetABC(Dataset, ABC):
+class _DatasetABC(Dataset[Mapping[str, Tensor | None]], ABC):
     r"""
     Abstract ``Dataset`` class.
 
@@ -43,12 +43,13 @@ class _DatasetABC(Dataset, ABC):
 
     @staticmethod
     def _preprocess_token_ids(
-        token_ids: list[int | list[int]],
+        token_ids: list[int] | list[list[int]],
         max_seq_len: int,
         bos_token_id: int | None = None,
         eos_token_id: int | None = None,
         enforce_eos_token_if_seq_len_exceed_lim: bool = False,
-    ) -> list[int | list[int]]:
+    ) -> list[int] | list[list[int]]:
+        """Truncate a stream and match the width of any added boundary tokens."""
         if len(token_ids) == 0:
             return token_ids
 
@@ -62,28 +63,33 @@ class _DatasetABC(Dataset, ABC):
             if not enforce_eos_token_if_seq_len_exceed_lim:
                 eos_token_id = None
 
-        # Adds BOS and EOS tokens
-        if bos_token_id is not None:
-            if isinstance(token_ids[0], list):
-                bos_token_id = [bos_token_id] * len(token_ids[0])
-            token_ids.insert(0, bos_token_id)
-        if eos_token_id is not None:
-            if isinstance(token_ids[0], list):
-                eos_token_id = [eos_token_id] * len(token_ids[0])
-            token_ids.append(eos_token_id)
+        # Match the width of compound token rows.
+        if isinstance(token_ids[0], list):
+            width = len(token_ids[0])
+            rows = cast("list[list[int]]", token_ids)
+            if bos_token_id is not None:
+                rows.insert(0, [bos_token_id] * width)
+            if eos_token_id is not None:
+                rows.append([eos_token_id] * width)
+        else:
+            ids = cast("list[int]", token_ids)
+            if bos_token_id is not None:
+                ids.insert(0, bos_token_id)
+            if eos_token_id is not None:
+                ids.append(eos_token_id)
 
         return token_ids
 
     def __len__(self) -> int:
         raise NotImplementedError
 
-    def __getitem__(self, idx: int) -> Mapping[str, Any]:
+    def __getitem__(self, index: int) -> Mapping[str, Tensor | None]:
         raise NotImplementedError
 
     def __iter__(self) -> _DatasetABC:
         return self
 
-    def __next__(self) -> Mapping[str, Any]:
+    def __next__(self) -> Mapping[str, Tensor | None]:
         if self.__iter_count >= len(self):
             self.__iter_count = 0
             raise StopIteration
@@ -156,14 +162,15 @@ class DatasetMIDI(_DatasetABC):
         ac_tracks_random_ratio_range: tuple[float, float] | None = None,
         ac_bars_random_ratio_range: tuple[float, float] | None = None,
         func_to_get_labels: Callable[
-            [Score, TokSequence | list[TokSequence], Path],
-            int | list[int] | LongTensor,
+            [Score[Tick], TokSequence | list[TokSequence], Path],
+            int | list[int] | list[list[int]] | Tensor,
         ]
         | None = None,
         sample_key_name: str = "input_ids",
         labels_key_name: str = "labels",
         parallel_workers_size: int = min(
-            MAX_THREADS_PROCESSED_IN_PARALLEL, cpu_count() + CPU_COUNT_ADDED_WORKERS
+            MAX_THREADS_PROCESSED_IN_PARALLEL,
+            (cpu_count() or 1) + CPU_COUNT_ADDED_WORKERS,
         ),
     ) -> None:
         super().__init__()
@@ -180,7 +187,10 @@ class DatasetMIDI(_DatasetABC):
         self.func_to_get_labels = func_to_get_labels
         self.sample_key_name = sample_key_name
         self.labels_key_name = labels_key_name
-        self.samples, self.labels = [], [] if func_to_get_labels else None
+        self.samples: list[Tensor] = []
+        self.labels: list[Tensor] | None = (
+            [] if func_to_get_labels is not None else None
+        )
 
         # Pre-tokenize the files
         if pre_tokenize:
@@ -193,7 +203,7 @@ class DatasetMIDI(_DatasetABC):
             parallel_workers_size = min(parallel_workers_size, len(self.files_paths))
             if parallel_workers_size < 2:
                 pre_tokenized_files = [
-                    self._pre_tokenize_file(file_path, self.func_to_get_labels)
+                    self._pre_tokenize_file(file_path)
                     for file_path in tqdm(
                         self.files_paths,
                         desc="Pre-tokenizing",
@@ -203,13 +213,8 @@ class DatasetMIDI(_DatasetABC):
                 ]
 
             else:
-                fn = partial(
-                    self._pre_tokenize_file,
-                    func_to_get_labels=self.func_to_get_labels,
-                )
-
                 pre_tokenized_files = process_map(
-                    fn,
+                    self._pre_tokenize_file,
                     self.files_paths,
                     max_workers=parallel_workers_size,
                     chunksize=len(self.files_paths) // parallel_workers_size,
@@ -227,73 +232,63 @@ class DatasetMIDI(_DatasetABC):
     def _pre_tokenize_file(
         self,
         file_path: Path,
-        func_to_get_labels: Callable[
-            [Score, TokSequence | list[TokSequence], Path],
-            int | list[int] | LongTensor,
-        ]
-        | None = None,
-    ) -> tuple[list[LongTensor], list[LongTensor] | None]:
+    ) -> tuple[list[Tensor], list[Tensor] | None]:
         """
         Tokenize one file and return its samples and optional labels.
 
         :param file_path: path of the music file to tokenize.
-        :param func_to_get_labels: optional callback producing labels for each sample.
         :return: tokenized samples and their labels, if labels were requested.
         """
         samples = []
-        labels = [] if func_to_get_labels else None
+        labels = [] if self.func_to_get_labels is not None else None
         score = _read_training_score(file_path)
         if score is None:
             return samples, labels
         tokseq = self._tokenize_score(score)
-        if self.tokenizer.one_token_stream:
-            tokseq = [tokseq]
-        for seq in tokseq:
+        for seq in tokseq if isinstance(tokseq, list) else [tokseq]:
             if not seq.ids:
                 continue
             samples.append(LongTensor(seq.ids))
-            if func_to_get_labels is not None and labels is not None:
-                label = func_to_get_labels(score, seq, file_path)
+            if self.func_to_get_labels is not None and labels is not None:
+                label = self.func_to_get_labels(score, seq, file_path)
                 if not isinstance(label, LongTensor):
                     label = LongTensor([label] if isinstance(label, int) else label)
                 labels.append(label)
 
         return samples, labels
 
-    def __getitem__(self, idx: int) -> dict[str, LongTensor]:
+    def __getitem__(self, index: int) -> dict[str, Tensor | None]:
         """
-        Return the ``idx`` elements of the dataset.
+        Return a pre-tokenized sample or tokenize a music file on demand.
 
-        If the dataset is pre-tokenized, the method will return the token ids.
-        Otherwise, it will tokenize the ``idx``th file on the fly. If the file to is
-        corrupted, the method will return a dictionary with ``None`` values.
-
-        :param idx: idx of the file/sample.
-        :return: the token ids, with optionally the associated label.
+        :param index: position of the sample or file in the dataset.
+        :return: token IDs and optional labels. Unreadable files yield ``None``
+            values when tokenizing on demand.
         """
         labels = None
+        item: dict[str, Tensor | None]
 
         # Already pre-tokenized
         if self.pre_tokenize:
-            token_ids = self.samples[idx]
-            if self.func_to_get_labels is not None:
-                labels = self.labels[idx]
+            token_ids = self.samples[index]
+            if self.labels is not None:
+                labels = self.labels[index]
 
         # Tokenize on the fly
         else:
-            score = _read_training_score(self.files_paths[idx])
+            score = _read_training_score(self.files_paths[index])
             tseq = self._tokenize_score(score) if score is not None else None
-            if not tseq:
+            if score is None or not tseq:
                 item = {self.sample_key_name: None}
                 if self.func_to_get_labels is not None:
                     item[self.labels_key_name] = labels
                 return item
 
             # If not one_token_stream, we only take the first track/sequence
-            token_ids = tseq.ids if self.tokenizer.one_token_stream else tseq[0].ids
+            token_ids = tseq[0].ids if isinstance(tseq, list) else tseq.ids
             if self.func_to_get_labels is not None:
                 # tokseq can be given as a list of TokSequence to get the labels
-                labels = self.func_to_get_labels(score, tseq, self.files_paths[idx])
+                labels = self.func_to_get_labels(score, tseq, self.files_paths[index])
                 if not isinstance(labels, LongTensor):
                     labels = LongTensor([labels] if isinstance(labels, int) else labels)
 
@@ -303,7 +298,7 @@ class DatasetMIDI(_DatasetABC):
 
         return item
 
-    def _tokenize_score(self, score: Score) -> TokSequence | list[TokSequence]:
+    def _tokenize_score(self, score: Score[Tick]) -> TokSequence | list[TokSequence]:
         """Read chunk markers before preprocessing can discard score metadata."""
         add_bos_token = add_eos_token = True
         for marker in score.markers:
@@ -338,10 +333,10 @@ class DatasetMIDI(_DatasetABC):
         )
 
         # If tokenizing on the fly a multi-stream tokenizer, only keeps the first track
-        if not self.pre_tokenize and not self.tokenizer.one_token_stream:
+        if not self.pre_tokenize and isinstance(tokseq, list):
             tokseq = tokseq[:1]
 
-        for seq in [tokseq] if self.tokenizer.one_token_stream else tokseq:
+        for seq in tokseq if isinstance(tokseq, list) else [tokseq]:
             seq.ids = self._preprocess_token_ids(
                 seq.ids,
                 self.max_seq_len,
@@ -372,8 +367,8 @@ class DatasetJSON(_DatasetABC):
     r"""
     Basic ``Dataset`` loading JSON files of tokenized music files.
 
-    When indexed (``dataset[idx]``), a ``DatasetJSON`` will load the
-    ``files_paths[idx]`` JSON file and return the token ids, that can be used to train
+    When indexed (``dataset[index]``), a ``DatasetJSON`` will load the
+    ``files_paths[index]`` JSON file and return the token ids, that can be used to train
     generative models.
 
     **This class is only compatible with tokens saved as a single stream of tokens
@@ -405,14 +400,14 @@ class DatasetJSON(_DatasetABC):
         self.eos_token_id = eos_token_id
         super().__init__()
 
-    def __getitem__(self, idx: int) -> dict[str, LongTensor]:
+    def __getitem__(self, index: int) -> dict[str, LongTensor]:
         """
-        Load the tokens from the ``idx`` JSON file.
+        Load the tokens from the selected JSON file.
 
-        :param idx: index of the file to load.
+        :param index: index of the file to load.
         :return: the tokens as a dictionary mapping to the token ids as a tensor.
         """
-        token_ids = _load_training_ids(self.files_paths[idx])
+        token_ids = _load_training_ids(self.files_paths[index])
         token_ids = self._preprocess_token_ids(
             token_ids,
             self.max_seq_len,

@@ -125,7 +125,7 @@ def test_tokenizer_training_and_encoding_decoding(
     vocab_size = len(tokenizer1) + num_additional_tokens
 
     # Trains them
-    training_kwargs = {}
+    training_kwargs: dict[str, Any] = {}
     if model == "WordPiece":
         training_kwargs["max_input_chars_per_word"] = (
             WORDPIECE_MAX_INPUT_CHARS_PER_WORD_BAR
@@ -173,7 +173,7 @@ def test_tokenizer_training_and_encoding_decoding(
 
     # Checks tokens <--> ids <--> bytes conversions with one test case
     tokens = tokenizer1(files_paths[0], encode_ids=False)
-    if not tokenizer1.one_token_stream:
+    if isinstance(tokens, list):
         tokens = tokens[0]
     tokenizer1.complete_sequence(tokens, complete_bytes=True)  # not done by default
     toks_from_bytes = tokenizer1._bytes_to_tokens(tokens.bytes)
@@ -190,20 +190,36 @@ def test_tokenizer_training_and_encoding_decoding(
         "vocabularies"
     )
 
+    def check_sequences(
+        original: miditok.TokSequence,
+        encoded1: miditok.TokSequence,
+        encoded2: miditok.TokSequence,
+        decoded1: miditok.TokSequence,
+        decoded2: miditok.TokSequence,
+        file_name: str,
+    ) -> bool:
+        """Check model-specific encoding invariants and both decoded lengths."""
+        if model in ("BPE", "WordPiece") and encode_ids_split == "no":
+            encoding_matches = encoded1.ids == encoded2.ids
+        elif model == "Unigram":
+            encoding_matches = len(encoded1.ids) == len(encoded2.ids)
+        else:
+            encoding_matches = True
+        lengths_match = len(decoded1.ids) == len(decoded2.ids) == len(original.ids)
+        if not encoding_matches:
+            print(f"Encoding mismatch for {tokenization} and {file_name}")
+        if not lengths_match:
+            print(f"Decoded length mismatch for {tokenization} and {file_name}")
+        return encoding_matches and lengths_match
+
     # Unbatched encoding-decoding
-    if model in ("BPE", "WordPiece") and encode_ids_split == "no":
-        func_check = _check_equal_seq
-    elif model == "Unigram":
-        func_check = _check_seq_len
-    else:
-        func_check = _check_seq_enc_dec
     at_least_one_error = False
     tok_time = 0
     samples_og, seq_len_reductions = [], []  # sample_og used for batched
     for file_path in tqdm(files_paths, desc="Testing encoding-decoding unbatched"):
         # Tokenize file without encoding ids first
         tokens_original = tokenizer1(file_path, encode_ids=False)
-        if not tokenizer1.one_token_stream:
+        if isinstance(tokens_original, list):
             tokens_original = tokens_original[0]
         samples_og.append(tokens_original)
 
@@ -224,13 +240,12 @@ def test_tokenizer_training_and_encoding_decoding(
 
         # Check everything went good
         at_least_one_error = (
-            not func_check(
+            not check_sequences(
                 tokens_original,
                 tokens1_encoded,
                 tokens2_encoded,
                 tokens1_decoded,
                 tokens2_decoded,
-                tokenization,
                 file_path.name,
             )
             or at_least_one_error
@@ -266,13 +281,12 @@ def test_tokenizer_training_and_encoding_decoding(
         strict=False,
     ):
         at_least_one_error = (
-            not func_check(
+            not check_sequences(
                 seq_og,
                 seq1_enc,
                 seq2_enc,
                 seq1_dec,
                 seq2_dec,
-                tokenization,
                 file_path.name,
             )
             or at_least_one_error
@@ -283,68 +297,3 @@ def test_tokenizer_training_and_encoding_decoding(
         f"{tok_time / len(files_paths):.4f})"
     )
     assert not at_least_one_error
-
-
-def _check_equal_seq(
-    seq_og: miditok.TokSequence,
-    seq1_encoded: miditok.TokSequence,
-    seq2_encoded: miditok.TokSequence,
-    seq1_decoded: miditok.TokSequence,
-    seq2_decoded: miditok.TokSequence,
-    tokenization: str,
-    file_name: str,
-) -> bool:
-    no_error = True
-    if seq1_encoded.ids != seq2_encoded.ids:
-        print(
-            f"Encoding error for {tokenization} and {file_name}: "
-            f"Encoded tokens not equal between two trained tokenizers"
-        )
-        no_error = False
-    if not __check_seq_enc_dec(seq_og, seq1_decoded, seq2_decoded, tokenization):
-        no_error = False
-    return no_error
-
-
-def _check_seq_len(
-    seq_og: miditok.TokSequence,
-    seq1_encoded: miditok.TokSequence,
-    seq2_encoded: miditok.TokSequence,
-    seq1_decoded: miditok.TokSequence,
-    seq2_decoded: miditok.TokSequence,
-    tokenization: str,
-    file_name: str,
-) -> bool:
-    # just check sequence lengths
-    no_error = True
-    if len(seq1_encoded.ids) != len(seq2_encoded.ids):
-        print(
-            f"Encoding error for {tokenization} and {file_name}: "
-            f"Encoded tokens not equal between two trained tokenizers"
-        )
-        no_error = False
-    if not __check_seq_enc_dec(seq_og, seq1_decoded, seq2_decoded, tokenization):
-        no_error = False
-    return no_error
-
-
-def _check_seq_enc_dec(
-    *args: miditok.TokSequence | str,
-) -> bool:
-    return __check_seq_enc_dec(args[0], args[3], args[4], args[5])
-
-
-def __check_seq_enc_dec(
-    seq_og: miditok.TokSequence,
-    seq1_decoded: miditok.TokSequence,
-    seq2_decoded: miditok.TokSequence,
-    tokenization: str,
-) -> bool:
-    # just check decoded sequences are identical to the original one
-    if not len(seq1_decoded.ids) == len(seq2_decoded.ids) == len(seq_og.ids):
-        print(
-            f"Decoding error for {tokenization}: "
-            f"Decoded tokens do not match the original ones"
-        )
-        return False
-    return True
