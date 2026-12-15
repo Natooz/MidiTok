@@ -270,7 +270,7 @@ struct TokenizationDatasetOptions {
     std::function<void(const std::filesystem::path&)> on_missing;
 };
 
-/// Mean encoded steps per note across nonempty scores or independent tracks.
+/// Mean encoded steps per retained note across nonempty scores or independent tracks.
 double get_average_num_tokens_per_note(const MusicTokenizer& tokenizer,
                                         const std::vector<std::filesystem::path>& files,
                                         ABCReader read_abc = abc::reader);
@@ -330,6 +330,8 @@ class MusicTokenizer {
     std::vector<TokSequence> encode_ids(const std::filesystem::path& path,
                                         bool apply_model = true) const;
     /// Reconstruct a tick-based Symusic score from full sequences or ID streams.
+    /// For independent tracks, programs supplies each stream's MIDI program
+    /// (including the drum kit number) and drum flag in stream order.
     Score decode(const std::vector<TokSequence>& streams, const Programs& programs = {}) const;
     /// Return the effective settings copied at construction.
     const TokenizerConfig& config() const { return settings; }
@@ -428,7 +430,8 @@ class MusicTokenizer {
     void save(const std::filesystem::path& path) const;
     /// Tokenize MIDI and supported ABC files into a matching JSON tree. Workers
     /// call validation_fn on each score before preprocessing. Skip malformed and
-    /// rejected scores. Disable overwrite to append numeric suffixes. C++ returns
+    /// rejected scores. Saved programs follow the tracks retained by preprocessing.
+    /// Disable overwrite to append numeric suffixes. C++ returns
     /// the number of input paths. Python warns about empty inputs and missing files
     /// when verbose is true. Set parallel_workers_size to 1 for serial callbacks.
     std::size_t tokenize_dataset(const std::vector<std::filesystem::path>& files,

@@ -100,9 +100,12 @@ double get_average_num_tokens_per_note(const MusicTokenizer& tokenizer,
     std::size_t samples = 0;
     for (const auto& file : files) {
         auto score = detail::read_music(file, read_abc);
-        if (!score || !score->note_count())
+        if (!score)
             continue;
-        const auto streams = tokenizer.encode_ids(*score);
+        *score = tokenizer.preprocess_score(*score);
+        if (!score->note_count())
+            continue;
+        const auto streams = tokenizer.encode_ids(*score, true, true);
         for (std::size_t i = 0; i < streams.size(); ++i) {
             const auto notes = tokenizer.one_token_stream() ? score->note_count()
                                                             : score->tracks.at(i).notes.size();

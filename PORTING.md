@@ -44,6 +44,12 @@ is set. To work on a separate Symusic checkout, pass
 `-DFETCHCONTENT_SOURCE_DIR_SYMUSIC="$PWD/../symusic"`. To supply JSON headers,
 pass `-DNLOHMANN_JSON_INCLUDE_DIR=/path/to/include` to both CMake projects.
 
+Standalone and wheel Release builds enable link-time optimization (LTO) for
+MidiTok and bundled Symusic when the toolchain supports it. A parent CMake
+project controls its own settings. For development or to reuse a static
+archive with a different toolchain, pass `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF`
+to CMake or `-Ccmake.define.CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF` to the wheel build.
+
 Add `-DMIDITOK_WITH_MODELS=ON` to enable BPE, Unigram and WordPiece with
 Hugging Face Tokenizers. This build requires a stable Rust toolchain and
 Cargo. The installed CMake target links the model library automatically.
@@ -441,9 +447,13 @@ python -m sphinx -W -E -b html docs docs/_build/html
 - [x] [Compare Symusic 0.6 and 0.7 MIDI parsing](benchmarks/README.md#midi-parsing)
   on the original three fixtures. Restoring the default ThinLTO build cut
   the Maestro_7 file read from 738 to 500 µs, versus 491 µs on 0.6.
+  Enabling LTO in MidiTok Release builds cut standalone read times by 28–31%.
 - [x] [Benchmark serial and parallel dataset tokenization](benchmarks/README.md#dataset-tokenization).
   Eight workers sped up 4.x by 5.49× on 28 files and 6.75× on eight copies
   of the same corpus. All saved per-track IDs matched serial 3.x.
+- [x] Align saved programs and training note counts with retained tracks.
+  All 143 tracks retained their instruments and drum kit numbers after decoding.
+  Combined REMI IDs matched 3.x on all 28 files, including those with control-only tracks.
 - [x] [Compare BPE, Unigram and WordPiece training time and peak RSS](benchmarks/README.md#subword-training)
   with 3.x on identical bars and on MIDI files. Both versions trained at
   similar speeds on prepared bars. From MIDI, 4.x was 4.87× faster for BPE,
@@ -451,7 +461,7 @@ python -m sphinx -W -E -b html docs docs/_build/html
 - [x] Measure [standalone binary size and peak memory](benchmarks/README.md#standalone-c-footprint)
   for the C++-only base build. On macOS arm64, the stripped MinSizeRel
   REMI executable was 261 KiB. Peak RSS for IDs-only encoding ranged from
-  2.67 to 7.36 MiB across the three fixtures.
+  2.67 to 7.38 MiB across the three fixtures.
 
 ### Final cleanup
 

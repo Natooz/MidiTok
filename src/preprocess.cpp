@@ -161,12 +161,11 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             index = merged.try_emplace(program, index).first->second;
         if (index == score.tracks.size())
             score.tracks.emplace_back(source.name, source.program, source.is_drum);
-        else
-            merged_programs.insert(program);
         auto& track = score.tracks[index];
         const auto [low, high] =
             source.is_drum && c.use_pitchdrum_tokens ? c.drums_pitch_range : c.pitch_range;
-        track.notes.reserve(track.notes.size() + source.notes.size());
+        const auto num_existing_notes = track.notes.size();
+        track.notes.reserve(num_existing_notes + source.notes.size());
         for (auto note : source.notes) {
             if (note.pitch < low || note.pitch > high)
                 continue;
@@ -174,13 +173,13 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             note.duration = std::max(1, rescale(note.duration));
             track.notes.push_back(note);
         }
-        if (patterns) {
-            if (!track.notes.empty()) {
-                rescale_events(track.controls, source.controls);
-                rescale_events(track.pitch_bends, source.pitch_bends);
-                rescale_events(track.lyrics, source.lyrics);
-            }
-            continue;
+        // Only sort simultaneous notes by duration when two sources contributed notes.
+        if (num_existing_notes && track.notes.size() > num_existing_notes)
+            merged_programs.insert(program);
+        if (patterns && !track.notes.empty()) {
+            rescale_events(track.controls, source.controls);
+            rescale_events(track.pitch_bends, source.pitch_bends);
+            rescale_events(track.lyrics, source.lyrics);
         }
         if (c.use_pitch_bends)
             for (auto pb : source.pitch_bends) {
@@ -224,6 +223,12 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
                 track.controls.emplace_back(start, 64, 127);
                 track.controls.emplace_back(stop, 64, 0);
             }
+        }
+        // A newly appended track with no retained events must not reserve its
+        // program's name or position ahead of a later track.
+        if (is_track_empty(track, true, false, true)) {
+            merged.erase(program);
+            score.tracks.pop_back();
         }
     }
     for (auto& track : score.tracks) {
@@ -303,9 +308,6 @@ Score MusicTokenizer::preprocess_score(const Score& input) const {
             sort_time(track.controls);
         }
     }
-    std::erase_if(score.tracks, [](const auto& track) {
-        return is_track_empty(track, true, false, true);
-    });
     return score;
 }
 } // namespace miditok

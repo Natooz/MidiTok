@@ -25,16 +25,11 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
             score.time_signatures.emplace_back(0, 4, 4);
         if (seq.width != row_width())
             throw std::invalid_argument("Unexpected compound token layout");
-        int program = 0, bar_index = -1, beats = 4, denominator = 4;
+        auto [program, drum_kit] = stream_program(programs, s, one_token_stream());
+        int bar_index = -1, beats = 4, denominator = 4;
         int step = division / positions_per_beat;
         std::int64_t start = 0, time = 0, last_end = 0;
         std::map<int, std::size_t> tracks;
-        if (!one_token_stream() && !programs.empty()) {
-            auto [p, drum_track] = programs.at(s);
-            program = drum_track ? -1 : p;
-            if (program < -1 || program > 127)
-                throw std::invalid_argument("Invalid program");
-        }
         for (std::size_t i = 0; i < seq.size(); ++i) {
             const auto row = seq.row(i);
             auto get = [&](std::size_t field) { return field_token(row, field); };
@@ -133,7 +128,7 @@ Score CompoundTokenizer::tokens_to_score(const std::vector<TokSequence>& streams
             auto [it, inserted] =
                 tracks.try_emplace(one_token_stream() ? program : 0, score.tracks.size());
             if (inserted)
-                add_decoded_track(score, program);
+                add_decoded_track(score, program, drum_kit);
             score.tracks[it->second].notes.emplace_back(now, length, pitch_token.value, intensity);
             last_end = std::max(last_end, time + length);
         }

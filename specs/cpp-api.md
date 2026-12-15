@@ -230,6 +230,12 @@ sorted order for MIDI and supported ABC extensions, ignoring case. Skip
 malformed files and run validation before preprocessing. Encode only IDs and
 retain stream boundaries, learned-ID flags and optional track programs.
 
+Saved `programs` follow the tracks that survive preprocessing, including
+tracks containing only enabled controllers. For independent streams, pass
+these pairs to `decode` to restore each instrument and drum kit number.
+When merging by program, discarded tracks cannot change track order or
+the order of simultaneous notes.
+
 ```cpp
 miditok::REMI tokenizer;
 miditok::TokenizationDatasetOptions options;
@@ -270,7 +276,8 @@ auto blocks = miditok::split_seq_in_subsequences(tokenizer.encode_ids(score).at(
 ```
 
 `split_files_for_training` estimates the average number of steps per note
-from up to 200 files. Supply `average_num_tokens_per_note` to skip estimation.
+from up to 200 files. The estimator counts notes after preprocessing and
+skips streams without notes. Supply `average_num_tokens_per_note` to skip estimation.
 Each worker filters unsupported meters, runs the optional preprocessing
 callback and splits tracks separately for multistream tokenizers. Output
 paths follow input order and preserve the relative directory tree. A hidden

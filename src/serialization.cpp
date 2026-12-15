@@ -286,10 +286,12 @@ std::size_t MusicTokenizer::tokenize_dataset(const std::vector<std::filesystem::
         auto score = detail::read_music(file, options.read_abc);
         if (!score || (options.validation_fn && !options.validation_fn(*score)))
             return;
+        // Derive metadata and IDs from the same filtered, ordered tracks.
+        *score = preprocess_score(*score);
         Json metadata = Json::object();
         if (save_programs.value_or(!settings.use_programs))
             metadata["programs"] = get_score_programs(*score);
-        save_tokens(encode_ids(*score), output, metadata.dump());
+        save_tokens(encode_ids(*score, true, true), output, metadata.dump());
     };
 
     // Finish conflicting writes in input order. A rejected score must not consume
