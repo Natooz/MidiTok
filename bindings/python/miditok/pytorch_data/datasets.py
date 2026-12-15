@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from abc import ABC
 from functools import partial
 from os import cpu_count
@@ -13,7 +12,7 @@ from torch.utils.data import Dataset
 from tqdm import tqdm
 from tqdm.contrib.concurrent import process_map
 
-import miditok
+from miditok._core import _load_training_ids
 from miditok.attribute_controls import create_random_ac_indexes
 from miditok.constants import (
     CPU_COUNT_ADDED_WORKERS,
@@ -413,11 +412,7 @@ class DatasetJSON(_DatasetABC):
         :param idx: index of the file to load.
         :return: the tokens as a dictionary mapping to the token ids as a tensor.
         """
-        if hasattr(miditok, "_core"):
-            token_ids = miditok._core._load_training_ids(self.files_paths[idx])
-        else:
-            with self.files_paths[idx].open() as json_file:
-                token_ids = json.load(json_file)["ids"]
+        token_ids = _load_training_ids(self.files_paths[idx])
         token_ids = self._preprocess_token_ids(
             token_ids,
             self.max_seq_len,
