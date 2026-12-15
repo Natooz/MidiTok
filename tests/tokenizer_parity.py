@@ -2,8 +2,8 @@
 Compare an installed 4.x wheel with published MidiTok 3.1.1 on identical scores.
 
 Run ``python -m tests.tokenizer_parity build/parity`` first in a separate
-environment with ``miditok==3.1.1 symusic==0.6.0 pytest``, then in the wheel
-environment. See PORTING.md for the local setup.
+environment with ``miditok==3.1.1 symusic==0.6.0 tokenizers==0.23.3 pytest``,
+then in the wheel environment. See PORTING.md for the local setup.
 """
 
 from __future__ import annotations
@@ -33,6 +33,8 @@ from miditok import MusicTokenizer, TokenizerConfig
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from symusic import Tick
+
 COMPOUND = {"CPWord", "Octuple", "MuMIDI"}
 TOKENIZERS = COMPOUND | {
     "BEAT",
@@ -46,14 +48,16 @@ TOKENIZERS = COMPOUND | {
 NATIVE = hasattr(Score, "read_midi")
 
 
-def score_data(score: Score) -> dict[str, Any]:
+def score_data(score: Score[Tick]) -> dict[str, Any]:
     """Capture musical fields independent of Symusic's Python class layout."""
     return {
         "tpq": score.tpq,
         "tempos": [(e.time, e.mspq) for e in score.tempos],
         "meters": [(e.time, e.numerator, e.denominator) for e in score.time_signatures],
         "keys": [
-            (e.time, e.fifths, int(e.minor)) if NATIVE else (e.time, e.key, e.tonality)
+            (e.time, e.fifths, int(e.minor))
+            if hasattr(e, "fifths")
+            else (e.time, e.key, e.tonality)
             for e in score.key_signatures
         ],
         "tracks": [
@@ -70,7 +74,7 @@ def score_data(score: Score) -> dict[str, Any]:
     }
 
 
-def restore_score(data: dict[str, Any]) -> Score:
+def restore_score(data: dict[str, Any]) -> Score[Tick]:
     """Restore a 3.x fixture in memory so reader changes cannot mask ID drift."""
     return Score(
         tpq=data["tpq"],
@@ -91,10 +95,10 @@ def restore_score(data: dict[str, Any]) -> Score:
     )
 
 
-def fingerprints(tokenizer: MusicTokenizer, score: Score) -> dict[str, str]:
+def fingerprints(tokenizer: MusicTokenizer, score: Score[Tick]) -> dict[str, str]:
     """Hash each ID stream and decoded event family independently."""
     sequences = tokenizer.encode(score)
-    streams = [sequences] if tokenizer.one_token_stream else sequences
+    streams = sequences if isinstance(sequences, list) else [sequences]
     if NATIVE:
         arrays = tokenizer.encode_ids(score)
         for seq, ids in zip(
@@ -106,7 +110,7 @@ def fingerprints(tokenizer: MusicTokenizer, score: Score) -> dict[str, str]:
         f"ids{i}": hashlib.sha256(
             json.dumps(seq.ids).encode()
             if tokenizer.is_multi_voc
-            else np.asarray(seq.ids, dtype="<u4")
+            else np.asarray(seq.ids, dtype="<u4").data
         ).hexdigest()
         for i, seq in enumerate(streams)
     }
@@ -143,7 +147,7 @@ def reference_cases(directory: Path) -> None:
         ("multi", TOK_PARAMS_MULTITRACK, MIDI_PATHS_MULTITRACK),
         ("hard", TOK_PARAMS_ONE_TRACK_HARD, MIDI_PATHS_ONE_TRACK_HARD),
     ):
-        scores = {path.name: Score(path) for path in paths}
+        scores = {path.name: Score.from_midi(path.read_bytes()) for path in paths}
         for filename, score in scores.items():
             (directory / filename).with_suffix(".json").write_text(
                 json.dumps(score_data(score))

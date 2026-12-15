@@ -73,11 +73,13 @@ __all__ = [
 
 if TYPE_CHECKING:
     from miditoolkit import MidiFile
+    from numpy.typing import NDArray
+    from symusic import Tick
 
 
 def merge_tracks(
-    tracks: Score | TrackList | list[Track], effects: bool = True
-) -> Track:
+    tracks: Score[Tick] | TrackList[Tick] | list[Track[Tick]], effects: bool = True
+) -> Track[Tick]:
     """Combine tracks in place, optionally including controls and pitch bends."""
     if isinstance(tracks, Score):
         tracks = tracks.tracks
@@ -88,7 +90,7 @@ def merge_tracks(
 
 
 def merge_same_program_tracks(
-    tracks: TrackList | list[Track], effects: bool = True
+    tracks: TrackList[Tick] | list[Track[Tick]], effects: bool = True
 ) -> None:
     """Merge each program in place, treating all drum tracks as a single program."""
     tracks[:] = _core._merge_tracks(
@@ -96,44 +98,46 @@ def merge_same_program_tracks(
     ).tracks
 
 
-def fix_offsets_overlapping_notes(notes: EventList) -> None:
+def fix_offsets_overlapping_notes(notes: EventList[Note[Tick]]) -> None:
     """Clip notes in onset order at the next onset of the same pitch."""
     score = Score(tracks=[Track(notes=notes)])
     notes[:] = _core._fix_offsets_overlapping_notes(score).tracks[0].notes
 
 
-def remove_duplicated_notes(notes: EventList, consider_duration: bool = False) -> None:
+def remove_duplicated_notes(
+    notes: EventList[Note[Tick]], consider_duration: bool = False
+) -> None:
     """Remove adjacent duplicates by onset and pitch, optionally including duration."""
     score = Score(tracks=[Track(notes=notes)])
     notes[:] = _core._remove_duplicated_notes(score, consider_duration).tracks[0].notes
 
 
-def get_score_ticks_per_beat(score: Score) -> np.ndarray:
+def get_score_ticks_per_beat(score: Score[Tick]) -> NDArray[np.int_]:
     """Return pairs of exclusive end ticks and ticks per beat for each section."""
     return np.asarray(_core._get_score_ticks_per_beat(score))
 
 
-def get_bars_ticks(score: Score, only_notes_onsets: bool = False) -> list[int]:
+def get_bars_ticks(score: Score[Tick], only_notes_onsets: bool = False) -> list[int]:
     """Return bar starts up to the score end or through the last onset."""
     return _core._split_ticks(score, only_notes_onsets)[0]
 
 
-def get_beats_ticks(score: Score, only_notes_onsets: bool = False) -> list[int]:
+def get_beats_ticks(score: Score[Tick], only_notes_onsets: bool = False) -> list[int]:
     """Return beat starts up to the score end or through the last onset."""
     return _core._split_ticks(score, only_notes_onsets)[1]
 
 
-def merge_scores(scores: list[Score]) -> Score:
+def merge_scores(scores: list[Score[Tick]]) -> Score[Tick]:
     """Combine the tracks and metadata of scores at the same resolution."""
     return _core._merge_scores(scores, None)
 
 
-def concat_scores(scores: list[Score], end_ticks: list[int]) -> Score:
+def concat_scores(scores: list[Score[Tick]], end_ticks: list[int]) -> Score[Tick]:
     """Place successive scores at the preceding end ticks, preserving track order."""
     return _core._merge_scores(scores, end_ticks)
 
 
-def miditoolkit_to_symusic(midi: MidiFile) -> Score:
+def miditoolkit_to_symusic(midi: MidiFile) -> Score[Tick]:
     """Translate MidiFile fields directly to avoid reordering simultaneous events."""
     score = Score(
         tpq=midi.ticks_per_beat,

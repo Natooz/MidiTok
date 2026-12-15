@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .attribute_controls import create_random_ac_indexes
 from .constants import SCORE_LOADING_EXCEPTION
@@ -12,12 +12,12 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from symusic import Score
+    from symusic import Score, Tick
 
     from . import MusicTokenizer
 
 
-def _read_training_score(path: Path) -> Score | None:
+def _read_training_score(path: Path) -> Score[Tick] | None:
     """Load MIDI or ABC for training, skipping unreadable files."""
     from symusic import Score
 
@@ -56,12 +56,8 @@ class TokTrainingIterator:
     ) -> None:
         self.tokenizer = tokenizer
         self.files_paths = files_paths
-        self.tracks_idx_random_ratio_range = (
-            tracks_idx_random_ratio_range if tracks_idx_random_ratio_range else []
-        )
-        self.bars_idx_random_ratio_range = (
-            bars_idx_random_ratio_range if bars_idx_random_ratio_range else []
-        )
+        self.tracks_idx_random_ratio_range = tracks_idx_random_ratio_range
+        self.bars_idx_random_ratio_range = bars_idx_random_ratio_range
         self.__iter_count = 0
 
     def load_file(self, path: Path) -> list[str]:
@@ -80,10 +76,7 @@ class TokTrainingIterator:
 
         # Randomly create attribute controls indexes
         ac_indexes = None
-        if (
-            len(self.tracks_idx_random_ratio_range) > 0
-            or len(self.bars_idx_random_ratio_range) > 0
-        ):
+        if self.tracks_idx_random_ratio_range or self.bars_idx_random_ratio_range:
             ac_indexes = create_random_ac_indexes(
                 score,
                 self.tokenizer.attribute_controls,
@@ -119,10 +112,11 @@ class TokTrainingIterator:
                     new_seqs += seq.split_per_beats()
             tokseq = [seq for seq in new_seqs if len(seq) > 0]
 
-        # Keep each stream or subdivision as a separate training word.
+        # Training is only available for flat tokenizers.
         streams = [tokseq] if isinstance(tokseq, TokSequence) else tokseq
         return [
-            self.tokenizer._ids_to_bytes(seq.ids, as_one_str=True) for seq in streams
+            self.tokenizer._ids_to_bytes(cast("list[int]", seq.ids), as_one_str=True)
+            for seq in streams
         ]
 
     def __len__(self) -> int:

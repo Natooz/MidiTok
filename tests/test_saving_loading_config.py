@@ -19,7 +19,7 @@ from .utils_tests import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-ADDITIONAL_TOKENS_TEST = {
+ADDITIONAL_TOKENS_TEST: dict[str, Any] = {
     "use_chords": False,  # False to speed up tests
     "use_rests": True,
     "use_tempos": True,

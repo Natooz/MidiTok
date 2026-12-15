@@ -13,7 +13,6 @@ import miditok
 from .utils_tests import (
     ALL_TOKENIZATIONS,
     HERE,
-    NATIVE,
     TOKENIZER_CONFIG_KWARGS,
     adjust_tok_params_for_tests,
     tokenize_and_check_equals,
@@ -84,7 +83,7 @@ def test_io_formats(
     :param tok_params_set: tokenizer and its parameters to run.
     :param midi_path: path to the MIDI file to test.
     """
-    midi = Score.read_midi(midi_path) if NATIVE else Score(midi_path)
+    midi = Score.read_midi(midi_path)
     tokenization, params = tok_params_set
     tokenizer: miditok.MusicTokenizer = getattr(miditok, tokenization)(
         tokenizer_config=miditok.TokenizerConfig(**params)

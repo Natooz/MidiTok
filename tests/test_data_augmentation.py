@@ -8,7 +8,7 @@ import pytest
 from symusic import Score
 from tqdm import tqdm
 
-from .utils_tests import HERE, NATIVE
+from .utils_tests import HERE
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -32,7 +32,6 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
 
     aug_midi_paths = list(midi_aug_path.glob("**/*.mid"))
     assert any("#" in path.stem for path in aug_midi_paths)
-    read_midi = Score.read_midi if NATIVE else Score
     for aug_midi_path in tqdm(
         aug_midi_paths, desc="CHECKING DATA AUGMENTATION ON MIDIS"
     ):
@@ -49,8 +48,8 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     offsets[pos] = int(offset_str[1:])
 
         # Loads MIDIs to compare
-        midi_aug = read_midi(aug_midi_path)
-        midi_ogi = read_midi(data_path / f"{original_stem}.mid")
+        midi_aug = Score.read_midi(aug_midi_path)
+        midi_ogi = Score.read_midi(data_path / f"{original_stem}.mid")
         min_duration_ticks = round(min_duration * midi_aug.tpq)
 
         # Compare them

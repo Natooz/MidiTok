@@ -844,7 +844,8 @@ template <class T> void bind_pickle(nb::class_<T, MusicTokenizer, PyTokenizer<T>
             for (TokenId id = 0; id < self.vocab(col).size(); ++id)
                 columns[col].push_back(self.id_to_token(id, col));
         return nb::make_tuple(config_object(self), columns, native.model_json);
-    }).def("__setstate__", [](T* self, nb::tuple state) {
+    }, nb::sig("def __getstate__(self) -> tuple[TokenizerConfig, list[list[str]], str]"));
+    cls.def("__setstate__", [](T* self, nb::tuple state) {
         auto config = nb::borrow<nb::object>(state[0]);
         auto* native = new (self) PyTokenizer<T>(make_tokenizer<T>(config, nb::none()));
         native->initialize();
@@ -855,7 +856,7 @@ template <class T> void bind_pickle(nb::class_<T, MusicTokenizer, PyTokenizer<T>
         auto model = nb::cast<std::string>(state[2]);
         if (!model.empty())
             native->load_model(std::move(model));
-    });
+    }, nb::sig("def __setstate__(self, state: tuple[TokenizerConfig, list[list[str]], str], /) -> None"));
 }
 
 /// Bind the shared Python constructor and equality checks for built-in tokenizers.
@@ -1012,7 +1013,7 @@ template <class Tokenizer> void bind_tokenizer(nb::module_& m, const char* name,
                 return a.vocab_model() == b.vocab_model() &&
                        a.config().to_json() == b.config().to_json();
             },
-            nb::is_operator());
+            nb::is_operator(), nb::sig("def __eq__(self, other: object, /) -> bool"));
 }
 } // namespace
 NB_MODULE(_core, m) {
@@ -1021,7 +1022,7 @@ NB_MODULE(_core, m) {
         .def("__arrow_c_array__", [](symusic::ArrowBatch& batch) {
             return nb::make_tuple(nb::capsule(&batch.schema.value, "arrow_schema"),
                                   nb::capsule(&batch.array.value, "arrow_array"));
-        });
+        }, nb::sig("def __arrow_c_array__(self) -> tuple[object, object]"));
 
     m.def("augment_score", [](nb::object input, int pitch, int velocity, double duration,
                               Range velocity_range, bool ticks, double minimum, bool copy) {
@@ -1175,7 +1176,8 @@ NB_MODULE(_core, m) {
         auto score = read_score(input);
         merge_tracks(score, effects, by_program);
         return python_score(score);
-    }, "score"_a, "effects"_a, "by_program"_a);
+    }, "score"_a, "effects"_a, "by_program"_a,
+    nb::sig("def _merge_tracks(score: Score[Tick], effects: bool, by_program: bool) -> Score[Tick]"));
     m.def("merge_tracks_per_class",
           [](nb::object input, const std::optional<std::vector<int>>& classes,
              const std::optional<std::map<int, int>>& programs,
@@ -1214,12 +1216,12 @@ NB_MODULE(_core, m) {
         auto score = read_score(input);
         fix_offsets_overlapping_notes(score.tracks.at(0));
         return python_score(score);
-    });
+    }, nb::sig("def _fix_offsets_overlapping_notes(score: Score[Tick], /) -> Score[Tick]"));
     m.def("_remove_duplicated_notes", [](nb::object input, bool consider_duration) {
         auto score = read_score(input);
         remove_duplicated_notes(score.tracks.at(0), consider_duration);
         return python_score(score);
-    });
+    }, nb::sig("def _remove_duplicated_notes(score: Score[Tick], consider_duration: bool, /) -> Score[Tick]"));
     m.def("_get_score_ticks_per_beat", [](nb::object score) {
         return get_score_ticks_per_beat(read_score(score));
     });
@@ -1260,18 +1262,23 @@ NB_MODULE(_core, m) {
     m.def("split_tokens_files_to_subsequences", &split_tokens_files_to_subsequences,
           "files_paths"_a, "out_dir"_a, "min_seq_len"_a, "max_seq_len"_a,
           "one_token_stream"_a = true, nb::call_guard<nb::gil_scoped_release>(),
-          docs::miditok_split_tokens_files_to_subsequences);
+          docs::miditok_split_tokens_files_to_subsequences,
+          nb::sig("def split_tokens_files_to_subsequences(files_paths: Sequence[str | PathLike[str]], "
+                  "out_dir: str | PathLike[str], min_seq_len: int, max_seq_len: int, "
+                  "one_token_stream: bool = True) -> None"));
     m.def("_load_training_ids", [](const std::filesystem::path& path) {
         auto streams = MusicTokenizer::load_tokens(path);
         if (streams.size() != 1)
             throw nb::value_error("DatasetJSON requires one stream per file");
         return python_ids(streams.front());
-    });
+    }, nb::sig("def _load_training_ids(path: str | PathLike[str], /) -> list[int] | list[list[int]]"));
     m.def("get_average_num_tokens_per_note",
           [](const MusicTokenizer& tokenizer, const std::vector<std::filesystem::path>& paths) {
               nb::gil_scoped_release release;
               return get_average_num_tokens_per_note(tokenizer, paths, read_abc);
-          }, "tokenizer"_a, "files_paths"_a, docs::miditok_get_average_num_tokens_per_note);
+          }, "tokenizer"_a, "files_paths"_a, docs::miditok_get_average_num_tokens_per_note,
+          nb::sig("def get_average_num_tokens_per_note(tokenizer: MusicTokenizer, "
+                  "files_paths: Sequence[str | PathLike[str]]) -> float"));
     m.def("split_files_for_training",
           [](std::vector<std::filesystem::path> paths, const MusicTokenizer& tokenizer,
              const std::filesystem::path& output, int maximum, std::optional<double> average,
@@ -1309,7 +1316,7 @@ NB_MODULE(_core, m) {
         for (auto input : inputs)
             scores.push_back(read_score(input));
         return python_score(merge_scores(std::move(scores), offsets));
-    });
+    }, nb::sig("def _merge_scores(scores: Iterable[Score[Tick]], offsets: Sequence[int] | None, /) -> Score[Tick]"));
     m.def(
         "_split_ticks",
         [](nb::object score, bool only_notes_onsets) {
@@ -1396,7 +1403,8 @@ NB_MODULE(_core, m) {
                 const std::vector<int>& bars, nb::object selected) {
                  return dynamic_cast<const PythonHooks&>(self).compute_control(i, track, tpq, bars,
                                                                                selected);
-             })
+             }, nb::sig("def _compute_control(self, index: int, track: Track[Tick], tpq: int, "
+                        "bars: Sequence[int], selected: Sequence[int] | bool, /) -> list[Event]"))
         .def_prop_ro("one_token_stream", &MusicTokenizer::one_token_stream,
                      docs::MusicTokenizer_one_token_stream)
         .def_prop_ro(
@@ -1675,14 +1683,14 @@ NB_MODULE(_core, m) {
                          for (TokenId i = 0; i < self.vocab().size(); ++i)
                              result[nb::int_(i)] = byte_values({i}, true);
                          return result;
-                     })
+                     }, nb::sig("def _vocab_base_id_to_byte(self) -> dict[int, str]"))
         .def_prop_ro("_vocab_base_byte_to_token",
                      [](const MusicTokenizer& self) {
                          nb::dict result;
                          for (auto& [label, id] : self.vocab())
                              result[byte_values({id}, true)] = label;
                          return result;
-                     })
+                     }, nb::sig("def _vocab_base_byte_to_token(self) -> dict[str, str]"))
         .def("tokenize_dataset", [](const MusicTokenizer& self, nb::object input,
                                      const std::filesystem::path& output, bool overwrite,
                                      nb::object validate, std::optional<bool> programs,
@@ -1719,7 +1727,8 @@ NB_MODULE(_core, m) {
                 "out_dir: str | PathLike[str], overwrite_mode: bool = True, "
                 "validation_fn: Callable[[Score[Tick]], bool] | None = None, save_programs: bool | None = None, "
                 "verbose: bool = True, parallel_workers_size: int = ...) -> None"))
-        .def("save", &MusicTokenizer::save, "out_path"_a, docs::MusicTokenizer_save)
+        .def("save", &MusicTokenizer::save, "out_path"_a, docs::MusicTokenizer_save,
+             nb::sig("def save(self, out_path: str | PathLike[str]) -> None"))
         .def(
             "save_tokens",
             [](const MusicTokenizer& self, nb::object input, const std::filesystem::path& path,
@@ -1780,5 +1789,5 @@ NB_MODULE(_core, m) {
                        a.config().to_json() == b.config().to_json() &&
                        a.options().add_trailing_bars == b.options().add_trailing_bars;
             },
-            nb::is_operator());
+            nb::is_operator(), nb::sig("def __eq__(self, other: object, /) -> bool"));
 }

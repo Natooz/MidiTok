@@ -10,8 +10,8 @@ On Linux or macOS, run these commands from the repository root with the wheel
 environment active. Use a separate interpreter for the 3.x reference.
 
 ```sh
-uv venv --python 3.10 build/reference
-uv pip install --python build/reference/bin/python miditok==3.1.1 symusic==0.6.0 pytest
+uv venv --python 3.11 build/reference
+uv pip install --python build/reference/bin/python miditok==3.1.1 symusic==0.6.0 tokenizers==0.23.3 pytest
 cmake -S benchmarks/native -B build/bench -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
 cmake --build build/bench --config Release

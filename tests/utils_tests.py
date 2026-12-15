@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
 
 import numpy as np
 from symusic import (
@@ -26,17 +26,23 @@ from miditok.constants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, MutableSequence, Sequence
 
-    from symusic.core import NoteTickList, TempoTickList
+    from numpy.typing import NDArray
+    from symusic import EventList, Tick
 
     from miditok import MusicTokenizer, TokSequence
 
-NATIVE = hasattr(Score, "read_midi")
-if NATIVE:
-    from symusic import TextEvent
-else:
-    from symusic import TextMeta as TextEvent
+    NoteError = tuple[str, Note[Tick], int]
+
+
+_T = TypeVar("_T")
+
+
+def is_flat(values: list[_T] | list[list[_T]]) -> TypeGuard[list[_T]]:
+    """Check that the token sequence stores one value per step."""
+    return all(not isinstance(value, list) for value in values)
+
 
 SEED = 777
 
@@ -83,7 +89,7 @@ TRAINING_MODELS = ["BPE", "Unigram", "WordPiece"]
 TIME_SIGNATURE_RANGE_TESTS = deepcopy(TIME_SIGNATURE_RANGE)
 TIME_SIGNATURE_RANGE_TESTS.update({2: [2, 3, 4]})
 TIME_SIGNATURE_RANGE_TESTS[4].append(8)
-TOKENIZER_CONFIG_KWARGS = {
+TOKENIZER_CONFIG_KWARGS: dict[str, Any] = {
     "special_tokens": ["PAD", "BOS_None", "EOS", "EOS-test_None"],
     "beat_res": {(0, 4): 8, (4, 12): 4, (12, 16): 2},
     "beat_res_rest": {(0, 2): 4, (2, 12): 2},
@@ -169,7 +175,7 @@ def adjust_tok_params_for_tests(tokenization: str, params: dict[str, Any]) -> No
         params["use_key_signatures"] = True
 
 
-def sort_score(score: Score, sort_tracks: bool = True) -> None:
+def sort_score(score: Score[Tick], sort_tracks: bool = True) -> None:
     """
     Sorts a Score: its notes and other track events, and the tracks themselves.
 
@@ -195,7 +201,9 @@ def sort_score(score: Score, sort_tracks: bool = True) -> None:
         score.tracks.sort(key=lambda x: (x.program, x.is_drum))
 
 
-def adapt_ref_score_before_tokenize(score: Score, tokenizer: MusicTokenizer) -> None:
+def adapt_ref_score_before_tokenize(
+    score: Score[Tick], tokenizer: MusicTokenizer
+) -> None:
     """
     Adapt (inplace) the contents of a Score before it is tokenized.
 
@@ -255,8 +263,8 @@ def adapt_ref_score_before_tokenize(score: Score, tokenizer: MusicTokenizer) -> 
 
 
 def adapt_ref_score_for_tests_assertion(
-    score: Score, tokenizer: MusicTokenizer
-) -> Score:
+    score: Score[Tick], tokenizer: MusicTokenizer
+) -> Score[Tick]:
     """
     Adapt a reference raw/unprocessed Score for test assertions.
 
@@ -287,17 +295,18 @@ def adapt_ref_score_for_tests_assertion(
             + miditok.utils.compute_ticks_per_beat(last_time_sig.denominator, score.tpq)
         )
         for track in score.tracks:
-            notes_by_pitch = {}
+            notes_by_pitch: dict[int, list[tuple[int, int, int]]] = {}
             for note in track.notes:
                 notes_by_pitch.setdefault(note.pitch, []).append(
                     (note.time, note.end, note.velocity)
                 )
-            for pitch, pitch_notes in notes_by_pitch.items():
-                notes_by_pitch[pitch] = np.array(pitch_notes)
+            pitch_arrays = {
+                pitch: np.array(notes) for pitch, notes in notes_by_pitch.items()
+            }
             for note in track.notes:
-                beat_idx = np.searchsorted(beats, note.time, side="right") - 1
+                beat_idx = int(np.searchsorted(beats, note.time, side="right")) - 1
                 beat_start, beat_end = beats[beat_idx : beat_idx + 2]
-                pitch_notes = notes_by_pitch[note.pitch]
+                pitch_notes = pitch_arrays[note.pitch]
                 weights = np.maximum(
                     0,
                     np.minimum(pitch_notes[:, 1], beat_end)
@@ -342,12 +351,12 @@ def adapt_ref_score_for_tests_assertion(
 
 
 def scores_notes_equals(
-    score1: Score,
-    score2: Score,
+    score1: Score[Tick],
+    score2: Score[Tick],
     check_velocities: bool,
-    use_note_duration_programs: Sequence[int],
+    use_note_duration_programs: Collection[int],
     use_time_range: bool = False,
-) -> list[tuple[int, str, list[tuple[str, Note | int, int]]]]:
+) -> list[tuple[int, str, list[NoteError]]]:
     """
     Check that the notes from two Scores are all equal.
 
@@ -365,7 +374,7 @@ def scores_notes_equals(
     errors = []
     for track1, track2 in zip(score1.tracks, score2.tracks, strict=False):
         if track1.program != track2.program or track1.is_drum != track2.is_drum:
-            errors.append((0, "program", [track1.program, track2.program]))
+            errors.append((track1.program, f"unexpected program {track2.program}", []))
             continue
         if len(track1.notes) != len(track2.notes):
             errors.append((0, "num notes", []))
@@ -390,13 +399,13 @@ def scores_notes_equals(
 
 
 def tracks_notes_equals(
-    track1: Track,
-    track2: Track,
+    track1: Track[Tick],
+    track2: Track[Tick],
     check_velocities: bool = True,
     check_durations: bool = True,
     use_time_range: bool = False,
     max_time_range: int = 220,
-) -> list[tuple[str, Note | int, int]]:
+) -> list[NoteError]:
     """
     Compare track notes in order or within a timing-tolerant sliding window.
 
@@ -426,12 +435,12 @@ def tracks_notes_equals(
 
 
 def notes_in_sliding_window_equals(
-    notes_1: NoteTickList,
-    notes_2: NoteTickList,
+    notes_1: EventList[Note[Tick]],
+    notes_2: EventList[Note[Tick]],
     check_velocities: bool = True,
     check_durations: bool = True,
     max_time_range: int = 120,
-) -> list[tuple[str, Note | int, int]]:
+) -> list[NoteError]:
     """
     Find note mismatches using nearby same-pitch candidates in the second sequence.
 
@@ -444,15 +453,15 @@ def notes_in_sliding_window_equals(
         potential_notes = [
             note for note in potential_notes if note.pitch == note_1.pitch
         ]
-        if potential_notes is None:
+        if not potential_notes:
             errors.append(("pitch", notes_2[idx], note_1.pitch))
             continue
 
         if not any(
-            (abs(note_1.start - note_2.start) < max_time_range)
+            (abs(note_1.time - note_2.time) < max_time_range)
             for note_2 in potential_notes
         ):
-            errors.append(("start", notes_2[idx], note_1.start))
+            errors.append(("start", notes_2[idx], note_1.time))
             continue
 
         if check_durations and not any(
@@ -472,8 +481,8 @@ def notes_in_sliding_window_equals(
 
 
 def get_notes_in_range(
-    idx: int, note_list: NoteTickList, window_size: int = 5
-) -> NoteTickList:
+    idx: int, note_list: EventList[Note[Tick]], window_size: int = 5
+) -> EventList[Note[Tick]]:
     """
     Return notes around an index, clipped to the sequence boundaries.
 
@@ -485,8 +494,8 @@ def get_notes_in_range(
 
 
 def notes_equals(
-    note1: Note,
-    note2: Note,
+    note1: Note[Tick],
+    note2: Note[Tick],
     check_velocity: bool = True,
     check_duration: bool = True,
 ) -> str:
@@ -502,7 +511,9 @@ def notes_equals(
     return ""
 
 
-def tempos_equals(tempos1: TempoTickList, tempos2: TempoTickList) -> bool:
+def tempos_equals(
+    tempos1: EventList[Tempo[Tick]], tempos2: EventList[Tempo[Tick]]
+) -> bool:
     """Compare tempo times exactly and values within their rounding tolerances."""
     if len(tempos1) != len(tempos2):
         return False
@@ -517,10 +528,10 @@ def tempos_equals(tempos1: TempoTickList, tempos2: TempoTickList) -> bool:
 
 
 def check_scores_equals(
-    score1: Score,
-    score2: Score,
+    score1: Score[Tick],
+    score2: Score[Tick],
     check_velocities: bool = True,
-    use_note_duration_programs: Sequence[int] = USE_NOTE_DURATION_PROGRAMS,
+    use_note_duration_programs: Collection[int] = USE_NOTE_DURATION_PROGRAMS,
     check_tempos: bool = True,
     check_time_signatures: bool = True,
     check_key_signatures: bool = True,
@@ -538,6 +549,8 @@ def check_scores_equals(
 
     :return: whether all enabled comparisons pass.
     """
+    from symusic import TextEvent
+
     has_errors = False
     types_of_errors = []
 
@@ -553,23 +566,21 @@ def check_scores_equals(
     if len(errors) > 0:
         has_errors = True
         for e, track_err in enumerate(errors):
-            if track_err[1] not in {"num notes", "program"}:
-                for err, note, exp in track_err[-1]:
-                    score2.markers.append(
-                        TextEvent(
-                            note.time,
-                            f"{e}: with note {err} (pitch {note.pitch}), expected "
-                            f"{exp}",
-                        )
+            for err, note, exp in track_err[-1]:
+                score2.markers.append(
+                    TextEvent(
+                        note.time,
+                        f"{e}: with note {err} (pitch {note.pitch}), expected {exp}",
                     )
-        num_errors = sum(len(t[2]) for t in errors)
+                )
+        num_errors = sum(max(1, len(t[2])) for t in errors)
         print(f"{log_prefix} failed to encode/decode NOTES ({num_errors} errors)")
 
     # Check pedals
     if check_pedals:
         for inst1, inst2 in zip(score1.tracks, score2.tracks, strict=False):
-            inst1_pedals = inst1.pedals() if NATIVE else inst1.pedals
-            inst2_pedals = inst2.pedals() if NATIVE else inst2.pedals
+            inst1_pedals = inst1.pedals()
+            inst2_pedals = inst2.pedals()
             if not use_time_ranges and inst1_pedals != inst2_pedals:
                 types_of_errors.append("PEDALS")
                 break
@@ -622,10 +633,10 @@ def check_scores_equals(
 
 
 def tokenize_and_check_equals(
-    score: Score,
+    score: Score[Tick],
     tokenizer: MusicTokenizer,
     file_name: str,
-) -> tuple[Score, Score, bool]:
+) -> tuple[Score[Tick], Score[Tick], bool]:
     """
     Check a tokenizer round trip against an adapted reference score.
 
@@ -681,7 +692,8 @@ def tokenize_and_check_equals(
 
 
 def del_invalid_time_sig(
-    time_sigs: list[TimeSignature], time_sigs_tokenizer: list[TimeSignature]
+    time_sigs: MutableSequence[TimeSignature[Tick]],
+    time_sigs_tokenizer: Sequence[tuple[int, int]],
 ) -> None:
     r"""
     Delete time signatures of a Score outside those supported by a tokenizer.
@@ -704,9 +716,9 @@ def del_invalid_time_sig(
 
 
 def adapt_tempo_changes_times(
-    tracks: list[Track],
-    tempo_changes: list[Tempo],
-    default_tempo: int,
+    tracks: Sequence[Track[Tick]],
+    tempo_changes: MutableSequence[Tempo[Tick]],
+    default_tempo: float,
 ) -> None:
     r"""
     Align the times of tempo changes on those of reference notes.
@@ -758,8 +770,8 @@ def adapt_tempo_changes_times(
 
 
 def clip_durations(
-    notes_pedals: list[Note] | list[Pedal],
-    max_durations: np.ndarray,
+    notes_pedals: Sequence[Note[Tick] | Pedal[Tick]],
+    max_durations: NDArray[np.intc],
 ) -> None:
     """
     Clip the duration of notes or pedals to a specific limit.
@@ -786,7 +798,7 @@ def clip_durations(
 
 def check_control_tokens_are_well_inserted(
     tokenizer: MusicTokenizer,
-    score: Score,
+    score: Score[Tick],
     tokens: TokSequence | Sequence[TokSequence],
     ac_indexes: Mapping[int, Mapping[int, bool | Sequence[int]]],
 ) -> list[tuple[int, str]]:
@@ -799,15 +811,16 @@ def check_control_tokens_are_well_inserted(
     errors = []
 
     # If MMM split the token sequence per track
-    if hasattr(miditok, "MMM") and isinstance(tokenizer, miditok.MMM):
+    if isinstance(tokenizer, miditok.MMM):
+        assert isinstance(tokens, miditok.TokSequence)
         tokens = tokenizer.split_tokseq_per_track(tokens, keep_track_tokens=True)
 
-    if hasattr(Score, "read_midi"):
-        ticks_bars, ticks_beats = miditok._core._split_ticks(score)
-    else:
-        ticks_bars = miditok.utils.get_bars_ticks(score, only_notes_onsets=True)
-        ticks_beats = miditok.utils.get_beats_ticks(score, only_notes_onsets=True)
+    assert not isinstance(tokens, miditok.TokSequence)
+    ticks_bars, ticks_beats = miditok._core._split_ticks(score)
     for track_idx, acs in ac_indexes.items():
+        seq = tokens[track_idx]
+        assert is_flat(seq.tokens)
+        assert is_flat(seq.events)
         for ac_idx, tracks_bars_idx in acs.items():
             controls = tokenizer.attribute_controls[ac_idx].compute(
                 score.tracks[track_idx],
@@ -816,7 +829,6 @@ def check_control_tokens_are_well_inserted(
                 ticks_beats,
                 tracks_bars_idx,
             )
-            seq = tokens[track_idx]
             if isinstance(tokenizer.attribute_controls[ac_idx], BarAttributeControl):
                 tokens_times = np.array([event.time for event in seq.events])
                 for control in controls:

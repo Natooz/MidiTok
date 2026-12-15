@@ -9,6 +9,7 @@ import pytest
 from symusic import Note, Score, Track
 
 from miditok import TSD, Event, MIDILike, Structured, TokenizerConfig, TokSequence
+from tests.utils_tests import is_flat
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,11 +35,8 @@ def test_relative_timing(
     tokenizer = kind(TokenizerConfig(use_programs=True, use_time_signatures=False))
     stream = tokenizer.encode(score)
     assert isinstance(stream, TokSequence)
-    shifts = [
-        token
-        for token in stream.tokens
-        if isinstance(token, str) and token.startswith("TimeShift_")
-    ]
+    assert is_flat(stream.tokens)
+    shifts = [token for token in stream.tokens if token.startswith("TimeShift_")]
     if kind is Structured:
         assert shifts == ["TimeShift_0.0.1", "TimeShift_0.0.1", "TimeShift_1.0.8"]
     elif kind is MIDILike:
@@ -167,6 +165,7 @@ def test_duplicate_attacks_with_missing_releases() -> None:
     )
     sequence = TokSequence(tokens=["NoteOn_60"] * 3)
     assert tokenizer.tokens_errors(sequence) == 1
+    assert is_flat(sequence.tokens)
     sequence.tokens.extend(["TimeShift_1.0.8", "NoteOff_60"])
     assert tokenizer.tokens_errors(sequence) == 2 / 5
     assert len(tokenizer.decode(sequence).tracks[0].notes) == 1

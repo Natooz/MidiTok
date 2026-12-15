@@ -30,14 +30,13 @@ if TYPE_CHECKING:
     from . import data_augmentation, utils
     from . import midi_tokenizer as midi_tokenizer
     from . import pytorch_data as pytorch_data
-
-# Attach Python-only methods to the common native base. Stubgen inspects this
-# class during wheel installation, including the method signatures and docs.
-for _method in (_hub.save_pretrained, _hub.from_pretrained, _hub.push_to_hub):
-    _method.__module__ = MusicTokenizer.__module__
-MusicTokenizer.save_pretrained = _hub.save_pretrained
-MusicTokenizer.from_pretrained = classmethod(_hub.from_pretrained)
-MusicTokenizer.push_to_hub = _hub.push_to_hub
+else:
+    # Stubgen records these methods on the native base during wheel installation.
+    for _method in (_hub.save_pretrained, _hub.from_pretrained, _hub.push_to_hub):
+        _method.__module__ = MusicTokenizer.__module__
+    MusicTokenizer.save_pretrained = _hub.save_pretrained
+    MusicTokenizer.from_pretrained = classmethod(_hub.from_pretrained)
+    MusicTokenizer.push_to_hub = _hub.push_to_hub
 
 __all__ = [
     "BEAT",

@@ -10,12 +10,14 @@ import numpy as np
 import pytest
 from symusic import (
     ControlChange,
+    EventList,
     KeySignature,
     Note,
     Pedal,
     PitchBend,
     Score,
     Tempo,
+    TextEvent,
     TimeSignature,
     Track,
 )
@@ -39,30 +41,22 @@ from .utils_tests import (
     MIDI_PATHS_CORRUPTED,
     MIDI_PATHS_MULTITRACK,
     MIDI_PATHS_ONE_TRACK,
-    NATIVE,
     TEST_LOG_DIR,
     TOKENIZER_CONFIG_KWARGS,
-    TextEvent,
     check_scores_equals,
     del_invalid_time_sig,
+    is_flat,
 )
-
-if NATIVE:
-    from functools import partial
-
-    from symusic import EventList
-
-    NoteTickList = partial(EventList, Note)
-else:
-    from symusic.core import NoteTickList
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from symusic import Tick
+
 
 def test_programs_and_empty_tracks() -> None:
     """Keep kit numbers and check optional events independently of notes."""
-    music = Score(tpq=480) if NATIVE else Score.from_tpq(tpq=480)
+    music = Score(tpq=480)
     drums = Track(program=8, is_drum=True)
     drums.controls.append(ControlChange(0, 1, 100))
     music.tracks.append(Track(program=2))
@@ -166,7 +160,7 @@ def test_containers_assertions() -> None:
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_ONE_TRACK, ids=lambda p: p.name)
 def test_check_scores_equals(file_path: Path) -> None:
-    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
+    score = Score.read_midi(file_path)
     score_copy = score.copy()
     # score_copy = score.copy(deep=True)
 
@@ -187,15 +181,10 @@ def test_check_scores_equals(file_path: Path) -> None:
         # Altering pedals
         score_copy = score.copy()
         # score_copy = score.copy(deep=True)
-        if NATIVE:
-            start = score_copy.end() + 1
-            score_copy.tracks[0].controls.extend(
-                [ControlChange(start, 64, 127), ControlChange(start + 10, 64, 0)]
-            )
-        elif len(score_copy.tracks[0].pedals) == 0:
-            score_copy.tracks[0].pedals.append(Pedal(0, 10))
-        else:
-            score_copy.tracks[0].pedals[-1].duration += 10
+        start = score_copy.end() + 1
+        score_copy.tracks[0].controls.extend(
+            [ControlChange(start, 64, 127), ControlChange(start + 10, 64, 0)]
+        )
         assert not check_scores_equals(score, score_copy)
 
         # Altering pitch bends
@@ -229,7 +218,7 @@ def test_check_scores_equals(file_path: Path) -> None:
 @pytest.mark.parametrize("file_path", MIDI_PATHS_ONE_TRACK[:1], ids=lambda p: p.name)
 def test_merge_tracks(file_path: str | Path) -> None:
     # Load music file and only keep the first track
-    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
+    score = Score.read_midi(file_path)
     score.tracks = [score.tracks[0]]
 
     # Duplicate the track and merge it
@@ -239,18 +228,15 @@ def test_merge_tracks(file_path: str | Path) -> None:
     # Test merge with effects
     merge_tracks(score, effects=True)
     assert len(score.tracks[0].notes) == 2 * len(original_track.notes)
-    if NATIVE:
-        # Duplicate CC64 messages at the same tick describe one pedal interval.
-        assert score.tracks[0].pedals() == original_track.pedals()
-    else:
-        assert len(score.tracks[0].pedals) == 2 * len(original_track.pedals)
+    # Duplicate CC64 messages at the same tick describe one pedal interval.
+    assert score.tracks[0].pedals() == original_track.pedals()
     assert len(score.tracks[0].controls) == 2 * len(original_track.controls)
     assert len(score.tracks[0].pitch_bends) == 2 * len(original_track.pitch_bends)
 
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 def test_merge_same_program_tracks_and_by_class(file_path: str | Path) -> None:
-    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
+    score = Score.read_midi(file_path)
     # Test merge same program
     score_copy = copy(score)
     programs = [-1 if track.is_drum else track.program for track in score_copy.tracks]
@@ -276,14 +262,14 @@ def test_merge_same_program_tracks_and_by_class(file_path: str | Path) -> None:
 def test_num_pos() -> None:
     (tok_conf := TokenizerConfig(**TOKENIZER_CONFIG_KWARGS)).use_time_signatures = True
     tokenizer = REMI(tok_conf)
-    score = (
-        Score.read_midi(MIDI_PATHS_ONE_TRACK[0])
-        if NATIVE
-        else Score(MIDI_PATHS_ONE_TRACK[0])
-    )
+    score = Score.read_midi(MIDI_PATHS_ONE_TRACK[0])
     del_invalid_time_sig(score.time_signatures, tokenizer.time_signatures)
+    streams = tokenizer.encode(score)
+    assert isinstance(streams, list)
+    ids = streams[0].ids
+    assert is_flat(ids)
     _ = miditok.utils.num_bar_pos(
-        tokenizer.encode(score)[0].ids,
+        ids,
         tokenizer["Bar_None"],
         tokenizer.token_ids_of_type("Position"),
     )
@@ -293,57 +279,62 @@ def test_remove_duplicated_notes() -> None:
     sets = [
         # No duplicated
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=51, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             0,
             0,
         ),
         # One duplicated with dur
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             1,
             1,
         ),
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=11, pitch=50, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             1,
             0,
         ),
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=11, pitch=50, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             2,
             1,
         ),
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=50, velocity=50),
@@ -351,7 +342,7 @@ def test_remove_duplicated_notes() -> None:
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=2, duration=11, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             3,
             1,
@@ -375,13 +366,13 @@ def test_remove_duplicated_notes() -> None:
 
 
 @pytest.fixture
-def score(request: pytest.FixtureRequest) -> Score:
+def score(request: pytest.FixtureRequest) -> Score[Tick]:
     """Build the score when each tick-grid test runs, outside module scope."""
     notes, tpq, *meters = request.param
     track = Track()
     for onset, duration in notes:
         track.notes.append(Note(onset, duration, 60, 100))
-    score = Score(tpq=tpq) if NATIVE else Score.from_tpq(tpq=tpq)
+    score = Score(tpq=tpq)
     score.tracks.append(track)
     if meters:
         score.time_signatures.append(TimeSignature(0, *meters[0]))
@@ -450,7 +441,7 @@ _BAR = _TPQ * 4  # ticks per 4/4 bar
     ],
 )
 def test_get_bars_ticks(
-    score: Score, only_notes_onsets: bool, expected: list[int]
+    score: Score[Tick], only_notes_onsets: bool, expected: list[int]
 ) -> None:
     assert get_bars_ticks(score, only_notes_onsets=only_notes_onsets) == expected
 
@@ -499,7 +490,7 @@ _BEAT = _TPQ  # ticks per beat in 4/4
     ],
 )
 def test_get_beats_ticks(
-    score: Score, only_notes_onsets: bool, expected: list[int]
+    score: Score[Tick], only_notes_onsets: bool, expected: list[int]
 ) -> None:
     assert get_beats_ticks(score, only_notes_onsets=only_notes_onsets) == expected
 
@@ -508,17 +499,17 @@ def test_get_beats_ticks(
 def test_get_bars(file_path: Path) -> None:
     save_bars_markers = False
     # Used for debug, this method do not make assertions
-    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
+    score = Score.read_midi(file_path)
     bars_ticks = miditok.utils.get_bars_ticks(score)
     if save_bars_markers:
         for bar_num, bar_tick in enumerate(bars_ticks):
             score.markers.append(TextEvent(bar_tick, f"Bar {bar_num + 1}"))
-        score.dump_midi(TEST_LOG_DIR / f"{file_path.stem}_bars.mid")
+        score.write_midi(TEST_LOG_DIR / f"{file_path.stem}_bars.mid")
 
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 def test_get_num_notes_per_bar(file_path: Path) -> None:
-    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
+    score = Score.read_midi(file_path)
     num_notes = miditok.utils.get_num_notes_per_bar(score)
     num_notes_track_indep = miditok.utils.get_num_notes_per_bar(
         score, tracks_indep=True
@@ -530,7 +521,7 @@ def test_get_num_notes_per_bar(file_path: Path) -> None:
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 @pytest.mark.parametrize("max_num_beats", [16], ids=lambda x: f"{x} max beats")
 def test_split_concat_score(file_path: Path, max_num_beats: int) -> None:
-    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
+    score = Score.read_midi(file_path)
     score_splits = miditok.utils.split_score_per_beats(score, max_num_beats)
     ticks_beat = miditok.utils.get_beats_ticks(score, only_notes_onsets=True)
 
@@ -540,7 +531,7 @@ def test_split_concat_score(file_path: Path, max_num_beats: int) -> None:
     """# Saves each chunk separately (for debug purposes)
     from tests.utils_tests import HERE
     for i, score_split in enumerate(score_splits):
-        score_split.dump_midi(HERE / "score_splits" / f"{i}.mid")"""
+        score_split.write_midi(HERE / "score_splits" / f"{i}.mid")"""
 
     # Concatenate split MIDIs and assert its equal to original one
     end_ticks = [
@@ -557,7 +548,7 @@ def test_split_concat_score(file_path: Path, max_num_beats: int) -> None:
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 def test_split_score_per_tracks(file_path: Path) -> None:
-    score = Score.read_midi(file_path) if NATIVE else Score(file_path)
+    score = Score.read_midi(file_path)
     score_splits = miditok.utils.split_score_per_tracks(score)
 
     # Check there is the good number of split Scores

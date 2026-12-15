@@ -8,7 +8,7 @@ version = "4.0.0a1"
 description = "MIDI / symbolic music tokenizers for Deep Learning models."
 readme = {file = "README.md", content-type = "text/markdown"}
 license = {file = "LICENSE"}
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
     { name = "Nathan Fradet" },
 ]
@@ -29,7 +29,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -91,7 +90,7 @@ symusic-abc = { path = "3rdparty/symusic/packages/symusic-abc" }
 
 [dependency-groups]
 # Tools used to run checks locally, mirroring what the CI workflows enforce.
-# Install with `uv sync --group dev`.
+# Install with `uv sync --group dev --extra tests`. See PORTING.md for the wheel stub.
 dev = [
     "ruff",
     "ty",
@@ -105,10 +104,12 @@ Issues = "https://github.com/Natooz/MidiTok/issues"
 
 [tool.ty.environment]
 python-platform = "all"
-root = ["."]
+root = ["bindings/python", "."]
 
 [tool.ty.src]
-include = ["bindings/python/docstrings.py", "tests/native"]
+include = ["bindings/python", "tests"]
+# Check the generated _core.pyi copied from the installed wheel, too.
+respect-ignore-files = false
 
 [tool.ty.rules]
 blanket-ignore-comment = "error"

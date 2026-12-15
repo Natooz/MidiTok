@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Self, overload
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -58,14 +58,14 @@ class TokSequence:
     Use :meth:`miditok.MusicTokenizer.complete_sequence` to fill missing IDs or labels.
     """
 
-    tokens: list[str | list[str]] = field(default_factory=list)
-    ids: list[int | list[int]] = field(default_factory=list)
+    tokens: list[str] | list[list[str]] = field(default_factory=list)
+    ids: list[int] | list[list[int]] = field(default_factory=list)
     bytes: str = field(default_factory=str)
-    events: list[Event | list[Event]] = field(default_factory=list)
+    events: list[Event] | list[list[Event]] = field(default_factory=list)
     are_ids_encoded: bool = False
-    _ticks_bars: list[int] = field(default_factory=list)  # slice/add not handled
-    _ticks_beats: list[int] = field(default_factory=list)  # slice/add not handled
-    _ids_decoded: list[int | list[int]] = field(default_factory=list)
+    _ticks_bars: list[int] | None = field(default_factory=list)
+    _ticks_beats: list[int] | None = field(default_factory=list)
+    _ids_decoded: list[int] | list[list[int]] = field(default_factory=list)
 
     def __getattribute__(self, name: str) -> object:
         """Expand the native event snapshot once, preserving ordinary list access."""
@@ -100,7 +100,11 @@ class TokSequence:
         """
         return self._split_per_ticks(self._ticks_beats)
 
-    def _split_per_ticks(self, ticks: Sequence[int]) -> list[TokSequence]:
+    def _split_per_ticks(self, ticks: Sequence[int] | None) -> list[TokSequence]:
+        """Split at tick boundaries, which are unavailable after the first split."""
+        if ticks is None:
+            msg = "Cannot split a subsequence without tick boundaries"
+            raise TypeError(msg)
         idxs = [0]
         ti_prev = 0
         for bi in range(1, len(ticks)):
@@ -220,8 +224,7 @@ class TokSequence:
         seq += other
         return seq
 
-    # Keep the concrete return type because ``typing.Self`` requires Python 3.11.
-    def __iadd__(self, other: TokSequence) -> TokSequence:  # noqa: PYI034
+    def __iadd__(self, other: TokSequence) -> Self:
         """
         Concatenate the self ``TokSequence`` to another one.
 

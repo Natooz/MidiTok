@@ -15,6 +15,7 @@ from symusic import Note, Score, Track
 
 import miditok
 from miditok import REMI, Event, TokenizerConfig, TokSequence
+from tests.utils_tests import is_flat
 
 
 def test_two_bars() -> None:
@@ -55,6 +56,7 @@ def test_two_bars() -> None:
     assert sequence[:5] + sequence[5:] == sequence
     assert sequence.split_per_bars() == [sequence[:5], sequence[5:]]
     assert isinstance(replace(sequence, ids=[]), TokSequence)
+    assert is_flat(sequence.ids)
     sequence.ids[0] = 0
     assert ids[0] == 4
     assert score.tracks[0].notes[1].time == 2160
@@ -71,6 +73,7 @@ def test_deferred_events() -> None:
         sequence = tokenizer.encode(score)
         assert isinstance(sequence, TokSequence)
         labels = sequence.tokens.copy()
+        assert is_flat(labels)
         assert tokenizer.decode(sequence).tracks[0].notes[0].pitch == 60
         sequence.ids.clear()
         sequence.tokens.clear()
@@ -184,6 +187,11 @@ def test_options_and_vocab() -> None:
     assert tokenizer[token_id] == "Phrase_Start"
     with pytest.raises(ValueError, match="velocity"):
         REMI(TokenizerConfig(num_velocities=0))
+    for denominator in (0, -4, 3):
+        with pytest.raises(ValueError, match="denominator"):
+            TokenizerConfig(
+                use_time_signatures=True, time_signature_range={denominator: [4]}
+            )
 
 
 def test_installed_api() -> None:

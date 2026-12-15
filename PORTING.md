@@ -90,7 +90,7 @@ files independently of Rust. Python continues to use `symusic[abc]`.
 ### Python wheel
 
 The wheel enables models by default. Install Rust, Cargo, Doxygen and
-Python 3.10 or newer. Use a separate environment so the
+Python 3.11 or newer. Use a separate environment so the
 reference installation keeps Symusic 0.6. Build both libraries from the same
 Symusic checkout while version 0.7 is unavailable on PyPI.
 
@@ -101,6 +101,7 @@ uv pip install build ty ./3rdparty/symusic ./3rdparty/symusic/packages/symusic-a
 python -m build -Ccmake.define.FETCHCONTENT_FULLY_DISCONNECTED=ON
 uv pip install "$(echo dist/miditok-4.0.0a1-*.whl)[tests]"
 python -m pytest
+python -c "import miditok, pathlib, shutil; shutil.copy(pathlib.Path(miditok.__file__).with_name('_core.pyi'), 'bindings/python/miditok')"
 ty check --python "$VIRTUAL_ENV"
 ```
 
@@ -113,11 +114,11 @@ each duration separately to preserve the reference IDs.
 
 This optional comparison runs locally. From the repository root, keep the
 4.x wheel environment active and install the published 3.x reference in a
-separate environment. Use Python 3.10 for the Symusic 0.6 wheel.
+separate environment. MidiTok 3.1.1 imports the trainers API from Tokenizers 0.x.
 
 ```sh
-uv venv --python 3.10 build/reference
-uv pip install --python build/reference/bin/python miditok==3.1.1 symusic==0.6.0 pytest
+uv venv --python 3.11 build/reference
+uv pip install --python build/reference/bin/python miditok==3.1.1 symusic==0.6.0 tokenizers==0.23.3 pytest
 build/reference/bin/python -m tests.tokenizer_parity build/parity
 python -m tests.tokenizer_parity build/parity
 ```
@@ -397,6 +398,8 @@ the distinct words and the trainer's working storage.
 - [x] Audit C++ docstrings, Python signatures and generated `.pyi` files.
   Compare public stub descriptions with [runtime help](tests/native/test_remi.py)
   and check IDE completion and hover text with the ty language server.
+- [x] Run `ty` on all of `bindings/python` and `tests` with the installed wheel's
+  generated `_core.pyi` on Python 3.11 and 3.15.
 - [x] Document `encode_ids()`, lazy events, training and customization with
   [runnable Python examples](docs/examples.rst).
 - [x] Compile and run the [standalone C++ guide](docs/cpp.rst) with the
@@ -406,7 +409,8 @@ the distinct words and the trainer's working storage.
 
 Use the [wheel environment](#python-wheel) to check the documentation locally.
 Rebuild and reinstall the wheel after changing header comments, bindings or
-packaged Python docstrings. The build generates `_core.pyi` from the extension.
+packaged Python docstrings. Refresh the local copy of `_core.pyi` using the
+wheel instructions above so `ty` checks the same signatures that users install.
 
 ```sh
 uv pip install "$(echo dist/miditok-4.0.0a1-*.whl)[docs]"
@@ -416,21 +420,24 @@ python -m sphinx -W -E -b html docs docs/_build/html
 
 ### Release readiness
 
+- [x] Require Python 3.11 or newer in package metadata and CMake. Check that
+  cibuildwheel selects five wheels per platform for Python 3.11–3.15.
 - [x] Verify the [3.10 and 3.14 CI run](https://github.com/Natooz/MidiTok/actions/runs/49277588841)
   on Linux, macOS and Windows. Each job passed 133 native tests. Linux and
   macOS passed 6,731 compatibility cases and Windows passed 6,728.
 - [x] Build macOS arm64 wheels from the sdist for Python 3.10 through 3.15.
   Each passed the 133 native tests and 6,731 compatibility cases, including
   the two PyTorch multiprocessing cases rerun with shared memory access.
-- [x] Confirm the expanded [CI matrix](.github/workflows/test.yml) passes
-  on all three platforms.
+- [x] Confirm the previous Python 3.10 and 3.15 CI matrix passed on all three
+  platforms.
 - [x] Exercise installed C++ consumers on macOS with the base build (12 tests),
   ABC only (15), models only (15) and both features (18).
 - [x] Validate the sdist and six macOS wheels with Twine. Check clean runtime
   installs, MIDI round trips, test dependencies and all 18 cibuildwheel selectors.
-- [ ] Confirm the [publishing dry run](.github/workflows/publish-pypi.yml)
-  produces six tested wheels per platform and one sdist. Manual runs and PRs
-  changing the workflow use the pinned Symusic sources and skip the upload.
+- [x] Confirm the [original publishing dry run](https://github.com/Natooz/MidiTok/actions/runs/49534768832)
+  produced six tested wheels per platform and one sdist for Python 3.10–3.15.
+  Manual runs and PRs changing the [publishing workflow](.github/workflows/publish-pypi.yml)
+  use the pinned Symusic sources and skip the upload.
 - [x] Run the live Hub round trip separately with `HF_TOKEN_HUB_TESTS`.
   The private `Natooz/MidiTok-tests` upload and fresh download passed.
 - [ ] Confirm [Symusic](https://pypi.org/project/symusic/) 0.7 or newer and
@@ -471,7 +478,7 @@ python -m sphinx -W -E -b html docs docs/_build/html
   into `bindings/python/miditok/`. Retain the shared regression cases.
 - [x] Remove the separate 3.x project and the CI comparison step. Run both
   pytest suites on the installed wheel and keep the 3.1.1 comparison local.
-- [x] Verify the cleaned package on macOS arm64 with Python 3.10 and 3.15.
+- [x] Verify the cleaned package on macOS arm64 with Python 3.11 and 3.15.
   Each wheel passed 6,867 tests, including two PyTorch tests rerun with
   shared memory access. Four cases were skipped in each environment.
   All 5,600 comparisons matched the published MidiTok 3.1.1 reference.

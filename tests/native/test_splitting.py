@@ -75,7 +75,11 @@ def test_training_chunks(tmp_path: Path, score: Score[Tick]) -> None:
         dataset = DatasetMIDI(
             paths, tokenizer, 100, 1, 2, pre_tokenize=eager, parallel_workers_size=1
         )
-        ids = [sample["input_ids"].tolist() for sample in dataset]
+        ids = []
+        for sample in dataset:
+            inputs = sample["input_ids"]
+            assert inputs is not None
+            ids.append(inputs.tolist())
         assert [seq[0] == 1 for seq in ids] == [True, False, False]
         assert [seq[-1] == 2 for seq in ids] == [False, False, True]
     score.write_midi(out / "unrelated.mid")
@@ -172,7 +176,7 @@ def test_multistream_training(tmp_path: Path, score: Score[Tick]) -> None:
     assert collator([{"input_ids": None}]) == {}
     batch = collator([dataset[0], {"input_ids": None}, dataset[1]])
     assert batch["attention_mask"].sum(dim=1).tolist() == [
-        len(sample["input_ids"]) for sample in dataset
+        len(dataset[index]["input_ids"]) for index in range(len(dataset))
     ]
 
 
