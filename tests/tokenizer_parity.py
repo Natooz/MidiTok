@@ -1,10 +1,17 @@
-"""Compare tokenizer installations on identical scores."""
+"""
+Compare an installed 4.x wheel with published MidiTok 3.1.1 on identical scores.
+
+Run ``python -m tests.tokenizer_parity build/parity`` first in a separate
+environment with ``miditok==3.1.1 symusic==0.6.0 pytest``, then in the wheel
+environment. See PORTING.md for the local setup.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import sys
+from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -116,7 +123,11 @@ def fingerprints(tokenizer: MusicTokenizer, score: Score) -> dict[str, str]:
 
 
 def reference_cases(directory: Path) -> None:
-    """Write reusable input scores, settings and expected digests from MidiTok 3."""
+    """Write scores, settings and expected digests from the pinned 3.x release."""
+    if version("miditok") != "3.1.1" or version("symusic") != "0.6.0":
+        msg = "Generate reference cases with miditok==3.1.1 and symusic==0.6.0"
+        raise ValueError(msg)
+
     from .test_tokenize import (
         MIDI_PATHS_MULTITRACK,
         MIDI_PATHS_ONE_TRACK,

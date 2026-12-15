@@ -21,8 +21,9 @@ CPWord and Octuple use fixed-width rows. MuMIDI uses shorter rows for metric,
 program and chord events. These formats have one vocabulary per field and
 do not support subword training.
 
-Use the separate 3.x project under `src/` for the reference tests.
-The new JSON artifacts require MidiTok 4.
+Python modules live in `bindings/python/miditok/`. Use the published 3.1.1
+wheel for [local comparisons](#comparing-3x-and-4x). The new JSON artifacts
+require MidiTok 4.
 
 Initialize the pinned dependencies before building from a Git checkout.
 
@@ -103,20 +104,21 @@ python -m pytest
 ty check --python "$VIRTUAL_ENV"
 ```
 
-Run the 3.x reference separately from the repository root with
-`uv run --project src --extra tests pytest tests --ignore=tests/native`.
-Both environments run the [two-bar case](tests/test_remi_reference.py).
+The regression suite includes the [two-bar case](tests/test_remi_reference.py).
 The native wheel also checks a digest of every ID in `POP909_008.mid` against
 the 3.x output. Symusic 0.7 resamples both ends of a note, so REMI scales
 each duration separately to preserve the reference IDs.
 
 ### Comparing 3.x and 4.x
 
-Run these commands from the root with the wheel environment active. The first
-command runs the reference interpreter. The second runs the installed wheel.
+This optional comparison runs locally. From the repository root, keep the
+4.x wheel environment active and install the published 3.x reference in a
+separate environment. Use Python 3.10 for the Symusic 0.6 wheel.
 
 ```sh
-uv run --project src --extra tests python -m tests.tokenizer_parity build/parity
+uv venv --python 3.10 build/reference
+uv pip install --python build/reference/bin/python miditok==3.1.1 symusic==0.6.0 pytest
+build/reference/bin/python -m tests.tokenizer_parity build/parity
 python -m tests.tokenizer_parity build/parity
 ```
 
@@ -465,8 +467,12 @@ python -m sphinx -W -E -b html docs docs/_build/html
 
 ### Final cleanup
 
-- [ ] Once compatibility is established, remove the legacy Python tokenizer
-  implementations and retain the shared regression cases.
-- [ ] Remove obsolete dependencies and temporary porting infrastructure,
-  including CI steps that depend on the 3.x source tree.
+- [x] Remove the legacy Python tokenizers and move the shared Python modules
+  into `bindings/python/miditok/`. Retain the shared regression cases.
+- [x] Remove the separate 3.x project and the CI comparison step. Run both
+  pytest suites on the installed wheel and keep the 3.1.1 comparison local.
+- [x] Verify the cleaned package on macOS arm64 with Python 3.10 and 3.15.
+  Each wheel passed 6,867 tests, including two PyTorch tests rerun with
+  shared memory access. Four cases were skipped in each environment.
+  All 5,600 comparisons matched the published MidiTok 3.1.1 reference.
 - [ ] Update the README, installation instructions and examples for 4.x.

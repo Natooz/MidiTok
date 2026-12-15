@@ -151,7 +151,7 @@ def test_midi_path() -> None:
     (ids,) = arrays
     assert isinstance(ids, np.ndarray)
     # All 6,036 little-endian IDs from MidiTok 3 with Symusic 0.6.
-    assert hashlib.sha256(ids.astype("<u4")).hexdigest() == (
+    assert hashlib.sha256(ids.astype("<u4", copy=False).tobytes()).hexdigest() == (
         "b422574588d4b56268dc0f5c4f3e9e18ba1992253ae5d417c5815332fcd1ab00"
     )
     sequences = tokenizer.encode(Score.read_midi(path))

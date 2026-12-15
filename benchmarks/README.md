@@ -10,11 +10,12 @@ On Linux or macOS, run these commands from the repository root with the wheel
 environment active. Use a separate interpreter for the 3.x reference.
 
 ```sh
-uv sync --project src --extra tests
+uv venv --python 3.10 build/reference
+uv pip install --python build/reference/bin/python miditok==3.1.1 symusic==0.6.0 pytest
 cmake -S benchmarks/native -B build/bench -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$PWD/build/prefix"
 cmake --build build/bench --config Release
-python -m benchmarks.tokenizers src/.venv/bin/python build/bench/bench_tokenizers > timings.csv
+python -m benchmarks.tokenizers build/reference/bin/python build/bench/bench_tokenizers > timings.csv
 ```
 
 Append `--only CPWord Octuple` to the Python command to select a subset.
@@ -98,7 +99,7 @@ against the previous 4.x implementation at `4ac8cda` on the same machine.
 
 ## Parsing, dataset tokenization and training
 
-The [workload runner](workloads.py) compares MidiTok 3.1.1 from `src/`
+The [workload runner](workloads.py) compares MidiTok 3.1.1
 with 4.0.0a1 on an Apple M4 Pro running macOS 27.2.1 arm64. Both environments
 used Python 3.14.3, NumPy 2.5.5 and Hugging Face Tokenizers 0.22.2, without
 PyTorch. The [CSV](native/workloads-macos-arm64.csv) reports medians of
@@ -223,7 +224,7 @@ if [ "$(uname -s)" = Darwin ]; then
   export MACOSX_DEPLOYMENT_TARGET=13.0
 fi
 uv venv --python 3.14 "$dir/ref"
-uv pip install --python "$dir/ref/bin/python" ./src symusic==0.6.0 \
+uv pip install --python "$dir/ref/bin/python" miditok==3.1.1 symusic==0.6.0 \
   tokenizers==0.22.2 numpy==2.5.5
 uv build --wheel --python 3.14 --out-dir "$dir" \
   -Ccmake.define.CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF

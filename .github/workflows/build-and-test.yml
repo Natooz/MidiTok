@@ -73,15 +73,8 @@ jobs:
           python -c "import miditok._core as core; print(core.__file__)"
       - name: Test native Python APIs
         run: python -m pytest tests/native
-      - name: Run the complete 3.x suite against the installed wheel
+      - name: Run regression tests against the installed wheel
         run: python -m pytest tests --ignore=tests/native -q -rfEs
-      - name: Compare tokenizers with the 3.x reference on identical scores
-        if: runner.os == 'Linux' && inputs.python-version == '3.14'
-        run: |
-          python -m venv build/reference
-          build/reference/bin/python -m pip install ./src pytest symusic==0.6.0
-          build/reference/bin/python -m tests.tokenizer_parity build/parity
-          python -m tests.tokenizer_parity build/parity
       - name: Check installed type information
         if: inputs.python-version == '3.15'
         run: |

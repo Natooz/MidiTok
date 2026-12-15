@@ -9,8 +9,9 @@ Move to Symusic 0.7
 -------------------
 
 Follow the :doc:`installation instructions <index>` in a fresh Python 3.10+
-environment. The 4.x wheel requires Symusic 0.7 or newer. Install the root
-project from a checkout. The package under ``src/`` is the 3.x reference.
+environment. The 4.x wheel requires Symusic 0.7 or newer. For a 3.x
+reference, install ``miditok==3.1.1`` with ``symusic==0.6.0`` in a separate
+environment.
 
 Use tick-based scores. Replace ``Score(path)`` and ``score.dump_midi(path)``
 with ``Score.read_midi(path)`` and ``score.write_midi(path)``. You can also

@@ -40,7 +40,7 @@ classifiers = [
 dependencies = ["numpy", "symusic>=0.7"]
 
 [project.optional-dependencies]
-tests = ["pytest>=8.4", "tqdm", "torch", "miditoolkit", "huggingface_hub", "symusic[abc]>=0.7"]
+tests = ["pytest>=8.4", "tqdm", "torch", "miditoolkit", "huggingface_hub>=0.21", "symusic[abc]>=0.7"]
 abc = ["symusic[abc]>=0.7"]
 docs = ["sphinx>=8", "furo", "sphinx-copybutton", "torch", "tqdm"]
 pytorch = ["torch", "tqdm"]
@@ -80,7 +80,7 @@ sdist.include = [
     "3rdparty/symusic/3rdparty/minimidi/include/**",
 ]
 sdist.exclude = [
-    "uv.lock", "src/uv.lock", "build/**", "tests/MIDIs*/**", "tests/abc_files/**",
+    "uv.lock", "build/**", "tests/MIDIs*/**", "tests/abc_files/**",
     "colab-notebooks/**", "benchmarks/**", "3rdparty/**",
 ]
 
@@ -104,7 +104,6 @@ Documentation = "https://miditok.readthedocs.io"
 Issues = "https://github.com/Natooz/MidiTok/issues"
 
 [tool.ty.environment]
-python-version = "3.14"
 python-platform = "all"
 root = ["."]
 
@@ -135,7 +134,7 @@ omit = [
 ]
 
 [tool.ruff]
-target-version = "py314"
+src = [".", "bindings/python"]
 exclude = ["colab-notebooks", "3rdparty"]
 
 [tool.ruff.lint]
@@ -233,13 +232,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# S105:
-# we don't use passwords in MidiTok, only HF token for the interactions with the hub.
-# However we have a lot of variables with "token"(s) in their name, which would yield a
-# lot of lint errors or require a lot of noqa exceptions.
-"src/miditok/**" = [
-    "S105",
-]
+# Vocabulary token names trigger the hardcoded password check.
+"bindings/python/miditok/constants.py" = ["S105"]
 "tests/**" = [
     "S101",  # allow assertions in tests
     "T201",  # print allowed

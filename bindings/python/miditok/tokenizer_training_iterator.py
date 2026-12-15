@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .attribute_controls import create_random_ac_indexes
-from .classes import TokSequence
 from .constants import SCORE_LOADING_EXCEPTION
+from .sequence import TokSequence
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -22,8 +22,6 @@ def _read_training_score(path: Path) -> Score | None:
     from symusic import Score
 
     try:
-        if not hasattr(Score, "read_midi"):
-            return Score(path)
         if str(path).lower().endswith(".abc"):
             return Score.read_abc(path)
         return Score.read_midi(path)
