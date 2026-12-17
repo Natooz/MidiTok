@@ -1,3 +1,4 @@
+# Run this workflow manually to test the release process without uploading to PyPI.
 name: Publish package on PyPI
 
 on:
@@ -104,7 +105,7 @@ jobs:
     permissions:
       id-token: write  # IMPORTANT: this permission is mandatory for trusted publishing
     steps:
-      # retrieve your distributions here
+      # Collect the wheels from all platforms and the sdist for a single upload.
       - name: Download all the dists
         uses: actions/download-artifact@v8
         with:

@@ -7,6 +7,7 @@ on:
     branches: [main]
 
 jobs:
+  # Test Python package.
   wheels:
     name: ${{ matrix.os }} (Python ${{ matrix.python-version }})
     strategy:
@@ -19,6 +20,8 @@ jobs:
       os: ${{ matrix.os }}
       python-version: ${{ matrix.python-version }}
 
+  # Test the minimal C++ build on each OS. On Linux we also test the full
+  # build with BPE, Unigram, WordPiece and ABC conversion.
   standalone:
     name: C++ (${{ matrix.os }}, models=${{ matrix.models }}, ABC=${{ matrix.abc }})
     runs-on: ${{ matrix.os }}
@@ -50,6 +53,8 @@ jobs:
           cmake --install build/abc --prefix build/abc-tools
           echo "MIDITOK_ABC_BIN=$PWD/build/abc-tools/bin" >> "$GITHUB_ENV"
 
+      # Building a separate project catches missing headers and link dependencies
+      # in the installed CMake package.
       - name: Test standalone C++ consumer
         run: |
           # Instrument Symusic, MidiTok and the consumer together on the Linux base build.
