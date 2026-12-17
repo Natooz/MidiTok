@@ -39,11 +39,14 @@ endif()
 
 include(cmake/JsonHeaders.cmake)
 
-add_library(miditok STATIC src/music_tokenizer.cpp src/preprocess.cpp src/utils.cpp src/vocabulary.cpp
-    src/remi.cpp src/beat.cpp src/mmm.cpp src/pertok.cpp src/time_shift.cpp src/compound.cpp
-    src/compound_decode.cpp src/decode.cpp src/validation.cpp src/attributes.cpp
-    src/serialization.cpp src/model.cpp src/augmentation.cpp src/split.cpp)
-target_include_directories(miditok PRIVATE "${NLOHMANN_JSON_INCLUDE_DIR}")
+add_library(miditok STATIC
+    src/music_tokenizer.cpp src/preprocess.cpp src/utils.cpp src/vocabulary.cpp
+    src/decode.cpp src/validation.cpp src/attributes.cpp
+    src/serialization.cpp src/model.cpp src/augmentation.cpp src/split.cpp
+    src/tokenizers/beat.cpp src/tokenizers/compound.cpp src/tokenizers/compound_decode.cpp
+    src/tokenizers/mmm.cpp src/tokenizers/pertok.cpp src/tokenizers/remi.cpp src/tokenizers/time_shift.cpp
+)
+target_include_directories(miditok PRIVATE src "${NLOHMANN_JSON_INCLUDE_DIR}")
 add_library(miditok::miditok ALIAS miditok)
 target_compile_features(miditok PUBLIC cxx_std_20)
 target_include_directories(miditok PUBLIC
