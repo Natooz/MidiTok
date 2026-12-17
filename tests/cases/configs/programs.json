@@ -1,0 +1,9 @@
+{
+  "pitch_range": [60, 62],
+  "drums_pitch_range": [35, 38],
+  "beat_res": {"0_2": 2},
+  "num_velocities": 2,
+  "use_programs": true,
+  "programs": [0, 24, -1],
+  "use_time_signatures": false
+}

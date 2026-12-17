@@ -1,13 +1,21 @@
 # MidiTok
 
+> **MidiTok 4 development branch** — The root package builds REMI, TSD,
+> MIDILike, Structured, BEAT, MMM, PerTok, CPWord, Octuple and MuMIDI in C++20
+> with Python bindings and Symusic ≥0.7. Flat tokenizers support optional BPE, Unigram
+> and WordPiece models. See [build instructions and
+> progress](PORTING.md), the [Python quickstart](docs/examples.rst),
+> [standalone C++ guide](docs/cpp.rst), [native API](specs/cpp-api.md) and
+> [migration guide](docs/migration.rst). The guide below describes the 3.x release.
+
 Python package to tokenize music files, introduced at the ISMIR 2021 LBDs.
 
 ![MidiTok Logo](docs/assets/miditok_logo_stroke.png?raw=true "")
 
 [![PyPI version fury.io](https://badge.fury.io/py/miditok.svg)](https://pypi.python.org/pypi/miditok/)
-[![Python 3.9](https://img.shields.io/badge/python-≥3.9-blue.svg)](https://www.python.org/downloads/release/)
+[![Python 3.11+](https://img.shields.io/badge/python-≥3.11-blue.svg)](https://www.python.org/downloads/)
 [![Documentation Status](https://readthedocs.org/projects/miditok/badge/?version=latest)](https://miditok.readthedocs.io/en/latest/?badge=latest)
-[![GitHub CI](https://github.com/Natooz/MidiTok/actions/workflows/pytest.yml/badge.svg)](https://github.com/Natooz/MidiTok/actions/workflows/pytest.yml)
+[![GitHub CI](https://github.com/Natooz/MidiTok/actions/workflows/test.yml/badge.svg)](https://github.com/Natooz/MidiTok/actions/workflows/test.yml)
 [![Codecov](https://img.shields.io/codecov/c/github/Natooz/MidiTok)](https://codecov.io/gh/Natooz/MidiTok)
 [![GitHub license](https://img.shields.io/github/license/Natooz/MidiTok.svg)](https://github.com/Natooz/MidiTok/blob/main/LICENSE)
 [![Downloads](https://static.pepy.tech/badge/miditok)](https://pepy.tech/project/MidiTok)

@@ -83,7 +83,7 @@ def test_io_formats(
     :param tok_params_set: tokenizer and its parameters to run.
     :param midi_path: path to the MIDI file to test.
     """
-    midi = Score(midi_path)
+    midi = Score.read_midi(midi_path)
     tokenization, params = tok_params_set
     tokenizer: miditok.MusicTokenizer = getattr(miditok, tokenization)(
         tokenizer_config=miditok.TokenizerConfig(**params)

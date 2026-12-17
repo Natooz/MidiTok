@@ -23,17 +23,26 @@ from .utils_tests import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from symusic import Score
+    from symusic import Score, Tick
+
+    LabelFunction = Callable[
+        [Score[Tick], miditok.TokSequence | list[miditok.TokSequence], Path],
+        int | list[int] | list[list[int]],
+    ]
 
 
-def get_labels_seq_len(score: Score, tokseq: miditok.TokSequence, _: Path) -> int:
+def get_labels_seq_len(
+    score: Score[Tick], tokseq: miditok.TokSequence | list[miditok.TokSequence], _: Path
+) -> int:
     num_track = 1 if len(score.tracks) == 0 else len(score.tracks)
     if isinstance(tokseq, miditok.TokSequence):
         return len(tokseq) // num_track
     return len(tokseq[0]) // num_track
 
 
-def get_labels_seq(score: Score, tokseq: miditok.TokSequence, _: Path) -> list[int]:
+def get_labels_seq(
+    score: Score[Tick], tokseq: miditok.TokSequence | list[miditok.TokSequence], _: Path
+) -> list[int] | list[list[int]]:
     if isinstance(tokseq, list):
         return tokseq[0].ids[: -len(score.tracks)]
     if len(tokseq) > len(score.tracks):
@@ -61,13 +70,13 @@ def split_files_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.mark.parametrize("num_overlap_bars", [0, 1], ids=["no overlap", "overlap"])
 def test_dataset_midi(
     split_files_root: Path,
-    tokenizer_cls: Callable,
+    tokenizer_cls: type[miditok.MusicTokenizer],
     one_token_stream_for_programs: bool,
     split_files: bool,
     pre_tokenize: bool,
     ac_random_tracks_ratio: tuple[float, float] | None,
     ac_random_bars_ratio: tuple[float, float] | None,
-    func_labels: Callable,
+    func_labels: LabelFunction,
     num_overlap_bars: int,
 ) -> None:
     """Exercise all dataset combinations, reusing only configuration-specific splits."""
@@ -152,7 +161,7 @@ def test_dataset_midi(
 
 @pytest.mark.parametrize("func_labels", [get_labels_seq_len, get_labels_seq])
 def test_dataset_midi_multiprocessing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, func_labels: Callable
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, func_labels: LabelFunction
 ) -> None:
     """Check two-worker splitting and compare serial/parallel pre-tokenization."""
     # Spawned workers must be able to import this module's label callbacks.
@@ -179,7 +188,10 @@ def test_dataset_midi_multiprocessing(
     for serial_sample, parallel_sample in zip(*datasets, strict=True):
         assert serial_sample.keys() == parallel_sample.keys()
         for key in serial_sample:
-            assert serial_sample[key].equal(parallel_sample[key])
+            serial, parallel = serial_sample[key], parallel_sample[key]
+            assert serial is not None
+            assert parallel is not None
+            assert serial.equal(parallel)
 
 
 def test_dataset_json(tmp_path: Path) -> None:
@@ -222,6 +234,8 @@ def test_collator() -> None:
     batch_from_dataloader = [
         {"input_ids": randint(0, 300, (seq_len,))} for seq_len in seq_lengths
     ]
+    with pytest.raises(TypeError, match="Shifting requires inputs and labels"):
+        miditok.pytorch_data.DataCollator(0, shift_labels=True)(batch_from_dataloader)
     batch_collated = collator(batch_from_dataloader)
     # seq_len - 1 as we shift labels
     assert list(batch_collated["input_ids"].size()) == [

@@ -38,22 +38,14 @@ Training a tokenizer to learn new tokens that represent combinations of basic to
 Basic and learned tokens
 ------------------------
 
-A tokenizer features an **base vocabulary**, which contains the tokens representing each note attributes, tempos, times etc. This base vocabulary is created from the values you set in the tokenizer's config (e.g. list of pitches, velocities...). They can be seen as the equivalent of the characters (or bytes) for text, and the base vocabulary to the initial alphabet.
+The configuration defines a base vocabulary of labels, such as
+``Pitch_58`` and ``Position_4``. Each has a base ID and a corresponding
+Unicode symbol. The Rust Tokenizers engine learns pieces from sequences
+of these symbols.
 
-To train a tokenizer, MidiTok is backed by the Hugging Face `🤗tokenizers <https://github.com/huggingface/tokenizers>`_ Rust library allowing super-fast training and encoding. Thus, internally MidiTok represents basic tokens (from the base vocab) as characters (bytes). Essentially, a token will have three unique forms:
-
-* The text describing the token itself, e.g. ``Pitch_58``, ``Position_4`` ...;
-* An id as an integer, that will be fed to the model, e.g. ``65``. It corresponds to the index of the token in the vocabulary;
-* A byte form, as a character or succession of characters, e.g. ``a`` or any `unicode character <https://en.wikipedia.org/wiki/List_of_Unicode_characters>`_ starting from the 33rd one (0x21).
-
-A learned token will be represented by the succession of the unique characters of the base tokens it represent. You can access to several vocabularies to get the equivalents forms of tokens:
-
-* ``vocab``: the base vocabulary, mapping token descriptions to their ids;
-* ``vocab_model``: the vocabulary with learned tokens, mapping byte forms to their integer id;
-* ``_vocab_base_byte_to_token``: mapping the base token byte forms to their string forms;
-* ``_vocab_base_id_to_byte``: mapping the base token ids (integers) to their byte forms;
-* ``_vocab_bpe_bytes_to_tokens``: mapping the byte forms of the complete vocab to their string forms, as a list of string;
-
+Use ``vocab`` to look up base IDs and ``vocab_model`` for learned IDs.
+Call ``decode_token_ids(sequence)`` to expand learned IDs in place before
+interpreting them as individual base tokens.
 
 Tokenizer models
 ------------------------
@@ -78,12 +70,6 @@ Note that the loss is computed over the whole training data and current vocabula
 
 Note that Unigram is not a deterministic algorithm: training a tokenizer twice with the same data and training parameter will likely result in similar vocabularies, but a few differences.
 You can read more details on the loss computation in the `documentation of the tokenizers library <https://huggingface.co/learn/nlp-course/en/chapter6/7>`_.
-
-The Unigram model supports the additional training arguments that can be provided as keyword arguments to the :py:func:`miditok.MusicTokenizer.train` method:
-
-* ``shrinking_factor``: shrinking factor to used to reduce the vocabulary at each training step (default: 0.75);
-* ``max_piece_length``: maximum length a token can reach (default in MidiTok: 50 if splitting ids per beats, 200 otherwise i.e. splitting ids per bars or no split);
-* ``n_sub_iterations``: number of Expectation-Maximization algorithm iterations performed before pruning the vocabulary (default: 2).
 
 Unigram is also implemented in the `SentencePiece <https://aclanthology.org/D18-2012/>`_ library.
 
@@ -121,29 +107,48 @@ Using this single word to train the tokenizer is feasible (except for WordPiece)
 MidiTok allows to split the token sequence into subsequences of bytes for each bar or beat, that will be treated separately by the tokenizer's model. This can be set by the ``encode_ids_split`` attribute of the tokenizer's configuration (:class:`miditok.classes.TokenizerConfig`). Doing so, the learned tokens will not span across different bars or beats. The splitting step is also performed before encoding token ids after that the training is done.
 It is similar to the "pre-tokenization" step in the `Hugging Face tokenizers library <https://huggingface.co/docs/tokenizers/v0.13.4.rc2/en/components#pretokenizers>`_ which consists in splitting the input text into distinct words at spaces.
 
+Trainer options
+------------------------
+
+Pass these keyword arguments to :py:func:`miditok.MusicTokenizer.train`.
+MidiTok supplies the initial alphabet and special tokens from the base vocabulary.
+
+* All models accept ``show_progress=True`` to report how many sequences have been read.
+* BPE and WordPiece accept ``min_frequency`` for pair counts, ``limit_alphabet`` for the
+  training alphabet, and ``continuing_subword_prefix`` and ``end_of_word_suffix`` for
+  marking learned pieces. BPE also accepts ``max_token_length``.
+* WordPiece accepts ``max_input_chars_per_word`` (100 for beat splits, otherwise
+  400) and ``unk_token`` (the padding token by default).
+* Unigram accepts ``shrinking_factor`` (0.75), ``max_piece_length`` (16),
+  ``n_sub_iterations`` (2) and an optional reserved ``unk_token``.
+
+Use a base token label such as ``"PAD_None"`` or its single-character symbol
+for ``unk_token``. When retraining, pass trainer settings such as
+``min_frequency`` again. The saved model retains affixes, unknown tokens and
+the WordPiece input limit.
+
+Training reads files or iterator items once and counts repeated words as they
+arrive. Memory usage depends on the largest input, the number and length of
+distinct words, and the model's training algorithm.
+
 Training example
 ------------------------
 
-..  code-block:: python
+The :doc:`Python quickstart <examples>` trains BPE on a MIDI file.
+For an in-memory corpus, yield one base sequence at a time. This example
+keeps the original timing information for bar and beat splits.
 
-    from miditok import REMI, TokenizerConfig, TokSequence
-    from copy import deepcopy
+.. testcode::
+
+    from miditok import REMI, TokenizerConfig
+    from symusic import Note, Score, Track
 
     tokenizer = REMI(TokenizerConfig(use_programs=True))
-    paths_midis = list(Path("path", "to", "midis").glob('**/*.mid'))
-
-    # Learns the vocabulary with BPE
-    # Ids are split per bars by default
-    tokenizer.train(
-        vocab_size=30000,
-        model="BPE",
-        files_paths=paths_midis,
-    )
-
-    # Tokenize a MIDI file
-    tokens = tokenizer(paths_midis[0])
-    # Decode BPE
-    tokens_no_bpe = tokenizer.decode_bpe(deepcopy(tok_seq))
+    notes = [Note(i * 480, 480, 60 + i % 4, 80) for i in range(16)]
+    scores = [Score(tpq=480, tracks=[Track(notes=notes)])]
+    samples = (tokenizer.encode(score, encode_ids=False) for score in scores)
+    tokenizer.train(len(tokenizer) + 8, "BPE", iterator=samples, min_frequency=2)
+    assert tokenizer.is_trained
 
 Methods
 ------------------------
@@ -152,11 +157,14 @@ A tokenizer can be trained with the :py:func:`miditok.MusicTokenizer.train` meth
 
 Trained tokenizers can be saved and loaded back (:ref:`Save / Load a tokenizer`).
 
-.. autofunction:: miditok.MusicTokenizer.train
+.. automethod:: miditok.MusicTokenizer.train
     :noindex:
 
-.. autofunction:: miditok.MusicTokenizer.encode_token_ids
+.. automethod:: miditok.MusicTokenizer.encode_token_ids
     :noindex:
 
-.. autofunction:: miditok.MusicTokenizer.decode_token_ids
+.. automethod:: miditok.MusicTokenizer.decode_token_ids
     :noindex:
+
+.. autoclass:: miditok.TokTrainingIterator
+    :members:

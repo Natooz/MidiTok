@@ -1,0 +1,15 @@
+[package]
+name = "miditok-model"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+serde_json = "1"
+ahash = "0.8"
+compact_str = "0.9"
+serde = { version = "1", features = ["derive"] }

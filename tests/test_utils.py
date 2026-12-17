@@ -6,30 +6,34 @@ from copy import copy
 from math import ceil
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 from symusic import (
     ControlChange,
+    EventList,
     KeySignature,
     Note,
     Pedal,
     PitchBend,
     Score,
     Tempo,
-    TextMeta,
+    TextEvent,
     TimeSignature,
+    Track,
 )
-from symusic.core import NoteTickList
 
-import miditok.utils.utils
+import miditok.utils
 from miditok import REMI, TokenizerConfig
-from miditok.constants import CLASS_OF_INST
+from miditok.constants import CHORD_MAPS, CLASS_OF_INST
 from miditok.utils import (
+    compute_ticks_per_bar,
+    detect_chords,
     get_bars_ticks,
     get_beats_ticks,
+    get_score_programs,
+    is_track_empty,
     merge_same_program_tracks,
     merge_tracks,
-    merge_tracks_per_class,
-    num_bar_pos,
     remove_duplicated_notes,
 )
 
@@ -41,10 +45,72 @@ from .utils_tests import (
     TOKENIZER_CONFIG_KWARGS,
     check_scores_equals,
     del_invalid_time_sig,
+    is_flat,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from symusic import Tick
+
+
+def test_programs_and_empty_tracks() -> None:
+    """Keep kit numbers and check optional events independently of notes."""
+    music = Score(tpq=480)
+    drums = Track(program=8, is_drum=True)
+    drums.controls.append(ControlChange(0, 1, 100))
+    music.tracks.append(Track(program=2))
+    music.tracks.append(drums)
+    assert get_score_programs(music) == [(2, False), (8, True)]
+    assert is_track_empty(drums)
+    assert not is_track_empty(drums, check_controls=True)
+    assert is_track_empty(drums, check_pedals=True, check_pitch_bend=True)
+    drums.pitch_bends.append(PitchBend(10, 200))
+    assert not is_track_empty(drums, check_pitch_bend=True)
+    drums.notes.append(Note(0, 100, 40, 80))
+    assert not is_track_empty(drums)
+
+
+def test_ticks_per_bar() -> None:
+    """Round the beat duration before multiplying by the numerator."""
+    assert compute_ticks_per_bar(TimeSignature(0, 6, 8), 481) == 1440
+    assert compute_ticks_per_bar(TimeSignature(0, 3, 4), 480) == 1440
+
+
+def test_chords_across_meters() -> None:
+    """Only the first triad in the C++ consumer fits its beat-relative window."""
+    notes = [
+        Note(start + offset, 480, pitch, 80)
+        for start in (0, 960)
+        for offset, pitch in ((0, 60), (80, 64), (80, 67))
+    ]
+    sections = np.array([[960, 480], [1600, 240]])
+    (chord,) = detect_chords(notes, sections, CHORD_MAPS, program=24)
+    assert str(chord) == "Chord_C:maj"
+    assert chord.time == 0
+    assert chord.program == 24
+    assert not detect_chords(notes, sections, CHORD_MAPS, onset_offset=0)
+    assert len(detect_chords(notes, sections, CHORD_MAPS, beat_res=2)) == 2
+
+
+def test_chord_patterns() -> None:
+    """Use the first matching pattern, optional roots and unknown chord labels."""
+    notes = [Note(0, 120, pitch, 80) for pitch in (61, 65, 68)]
+    sections = np.array([[121, 480]])
+    patterns = {"first": (0, 4, 7), "another": (0, 4, 7)}
+    with pytest.warns(UserWarning, match="simul_notes_limit"):
+        (chord,) = detect_chords(notes, sections, patterns, simul_notes_limit=3)
+    assert chord.value == "C#:first"
+    assert chord.program is None
+    assert not detect_chords(notes, sections, {})
+    (unknown,) = detect_chords(
+        notes,
+        sections,
+        {},
+        specify_root_note=False,
+        unknown_chords_num_notes_range=(3, 6),
+    )
+    assert unknown.value == "ukn3"
 
 
 def test_containers_assertions() -> None:
@@ -78,9 +144,10 @@ def test_containers_assertions() -> None:
     assert pb1 != pb2
     assert pb2 == pb3
 
-    ks1 = [KeySignature(2, 0, 1), KeySignature(0, 0, 1)]
-    ks2 = [KeySignature(20, 0, 1), KeySignature(0, 0, 1)]
-    ks3 = [KeySignature(20, 0, 1), KeySignature(0, 0, 1)]
+    minor = True
+    ks1 = [KeySignature(2, 0, minor), KeySignature(0, 0, minor)]
+    ks2 = [KeySignature(20, 0, minor), KeySignature(0, 0, minor)]
+    ks3 = [KeySignature(20, 0, minor), KeySignature(0, 0, minor)]
     assert ks1 != ks2
     assert ks2 == ks3
 
@@ -93,7 +160,7 @@ def test_containers_assertions() -> None:
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_ONE_TRACK, ids=lambda p: p.name)
 def test_check_scores_equals(file_path: Path) -> None:
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     score_copy = score.copy()
     # score_copy = score.copy(deep=True)
 
@@ -114,10 +181,10 @@ def test_check_scores_equals(file_path: Path) -> None:
         # Altering pedals
         score_copy = score.copy()
         # score_copy = score.copy(deep=True)
-        if len(score_copy.tracks[0].pedals) == 0:
-            score_copy.tracks[0].pedals.append(Pedal(0, 10))
-        else:
-            score_copy.tracks[0].pedals[-1].duration += 10
+        start = score_copy.end() + 1
+        score_copy.tracks[0].controls.extend(
+            [ControlChange(start, 64, 127), ControlChange(start + 10, 64, 0)]
+        )
         assert not check_scores_equals(score, score_copy)
 
         # Altering pitch bends
@@ -151,7 +218,7 @@ def test_check_scores_equals(file_path: Path) -> None:
 @pytest.mark.parametrize("file_path", MIDI_PATHS_ONE_TRACK[:1], ids=lambda p: p.name)
 def test_merge_tracks(file_path: str | Path) -> None:
     # Load music file and only keep the first track
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     score.tracks = [score.tracks[0]]
 
     # Duplicate the track and merge it
@@ -161,31 +228,30 @@ def test_merge_tracks(file_path: str | Path) -> None:
     # Test merge with effects
     merge_tracks(score, effects=True)
     assert len(score.tracks[0].notes) == 2 * len(original_track.notes)
-    assert len(score.tracks[0].pedals) == 2 * len(original_track.pedals)
+    # Duplicate CC64 messages at the same tick describe one pedal interval.
+    assert score.tracks[0].pedals() == original_track.pedals()
     assert len(score.tracks[0].controls) == 2 * len(original_track.controls)
     assert len(score.tracks[0].pitch_bends) == 2 * len(original_track.pitch_bends)
 
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 def test_merge_same_program_tracks_and_by_class(file_path: str | Path) -> None:
-    score = Score(file_path)
-    for track in score.tracks:
-        if track.is_drum:
-            track.program = 128
-
+    score = Score.read_midi(file_path)
     # Test merge same program
     score_copy = copy(score)
-    programs = [track.program for track in score_copy.tracks]
+    programs = [-1 if track.is_drum else track.program for track in score_copy.tracks]
     unique_programs = list(set(programs))
     merge_same_program_tracks(score_copy.tracks)
-    new_programs = [track.program for track in score_copy.tracks]
+    new_programs = [
+        -1 if track.is_drum else track.program for track in score_copy.tracks
+    ]
     unique_programs.sort()
     new_programs.sort()
     assert new_programs == unique_programs
 
     # Test merge same class
     score_copy = copy(score)
-    merge_tracks_per_class(
+    miditok.utils.merge_tracks_per_class(
         score_copy,
         CLASS_OF_INST,
         valid_programs=list(range(-1, 129)),
@@ -196,10 +262,14 @@ def test_merge_same_program_tracks_and_by_class(file_path: str | Path) -> None:
 def test_num_pos() -> None:
     (tok_conf := TokenizerConfig(**TOKENIZER_CONFIG_KWARGS)).use_time_signatures = True
     tokenizer = REMI(tok_conf)
-    score = Score(MIDI_PATHS_ONE_TRACK[0])
+    score = Score.read_midi(MIDI_PATHS_ONE_TRACK[0])
     del_invalid_time_sig(score.time_signatures, tokenizer.time_signatures)
-    _ = num_bar_pos(
-        tokenizer.encode(score)[0].ids,
+    streams = tokenizer.encode(score)
+    assert isinstance(streams, list)
+    ids = streams[0].ids
+    assert is_flat(ids)
+    _ = miditok.utils.num_bar_pos(
+        ids,
         tokenizer["Bar_None"],
         tokenizer.token_ids_of_type("Position"),
     )
@@ -209,57 +279,62 @@ def test_remove_duplicated_notes() -> None:
     sets = [
         # No duplicated
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=51, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             0,
             0,
         ),
         # One duplicated with dur
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             1,
             1,
         ),
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=11, pitch=50, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             1,
             0,
         ),
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=11, pitch=50, velocity=50),
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             2,
             1,
         ),
         (
-            NoteTickList(
+            EventList(
+                Note,
                 [
                     Note(time=0, duration=10, pitch=50, velocity=50),
                     Note(time=0, duration=10, pitch=50, velocity=50),
@@ -267,7 +342,7 @@ def test_remove_duplicated_notes() -> None:
                     Note(time=2, duration=10, pitch=50, velocity=50),
                     Note(time=2, duration=11, pitch=50, velocity=50),
                     Note(time=4, duration=10, pitch=50, velocity=50),
-                ]
+                ],
             ),
             3,
             1,
@@ -290,18 +365,17 @@ def test_remove_duplicated_notes() -> None:
             assert len(notes) - len(notes_filtered_dur) == diff_with_duration
 
 
-def _build_score(
-    notes: list[tuple[int, int]], tpq: int, time_sig: tuple[int, int] | None = None
-) -> Score:
-    from symusic import Track
-
+@pytest.fixture
+def score(request: pytest.FixtureRequest) -> Score[Tick]:
+    """Build the score when each tick-grid test runs, outside module scope."""
+    notes, tpq, *meters = request.param
     track = Track()
     for onset, duration in notes:
         track.notes.append(Note(onset, duration, 60, 100))
-    score = Score.from_tpq(tpq=tpq)
+    score = Score(tpq=tpq)
     score.tracks.append(track)
-    if time_sig is not None:
-        score.time_signatures.append(TimeSignature(0, *time_sig))
+    if meters:
+        score.time_signatures.append(TimeSignature(0, *meters[0]))
     return score
 
 
@@ -315,49 +389,48 @@ _BAR = _TPQ * 4  # ticks per 4/4 bar
         # Regression: onsets land exactly on each downbeat — last bar must be included.
         # Bug: ceil(max_onset / ticks_per_bar) is an integer, so the last bar is dropped
         (
-            _build_score([(i * _BAR, _BAR) for i in range(4)], _TPQ),
+            ([(i * _BAR, _BAR) for i in range(4)], _TPQ),
             True,
             [0, _BAR, 2 * _BAR, 3 * _BAR],
         ),
         # Onsets offset by 1 tick — last onset (3841) is inside bar 2, bar 3 excluded.
         (
-            _build_score([(i * _BAR + 1, _BAR - 1) for i in range(3)], _TPQ),
+            ([(i * _BAR + 1, _BAR - 1) for i in range(3)], _TPQ),
             True,
             [0, _BAR, 2 * _BAR],
         ),
         # Off-by-one guard: last onset 1 tick before bar 4 — bar 3 included, bar 4 not.
         # With a naive +1 fix, max_tick+1 == 4*BAR => ceil(4*BAR/BAR) == 4 — correct.
         (
-            _build_score(
-                [(i * _BAR, _BAR) for i in range(3)] + [(4 * _BAR - 1, 1)], _TPQ
-            ),
+            ([(i * _BAR, _BAR) for i in range(3)] + [(4 * _BAR - 1, 1)], _TPQ),
             True,
             [0, _BAR, 2 * _BAR, 3 * _BAR],
         ),
         # only_notes_onsets=False uses score.end() (note end, not onset), so a single
         # note spanning 4 bars should yield 4 bar ticks.
         (
-            _build_score([(0, 4 * _BAR)], _TPQ),
+            ([(0, 4 * _BAR)], _TPQ),
             False,
             [0, _BAR, 2 * _BAR, 3 * _BAR],
         ),
         # 3/4 time signature: regression case with onsets on every downbeat.
         (
-            _build_score(
+            (
                 [(i * _TPQ * 3, _TPQ * 3) for i in range(4)],
                 _TPQ,
-                time_sig=(3, 4),
+                (3, 4),
             ),
             True,
             [0, _TPQ * 3, 2 * _TPQ * 3, 3 * _TPQ * 3],
         ),
         # Single note at tick 0 — only bar 0 should be returned.
         (
-            _build_score([(0, _TPQ)], _TPQ),
+            ([(0, _TPQ)], _TPQ),
             True,
             [0],
         ),
     ],
+    indirect=["score"],
     ids=[
         "onsets_on_downbeats",
         "onsets_offset_by_one",
@@ -368,7 +441,7 @@ _BAR = _TPQ * 4  # ticks per 4/4 bar
     ],
 )
 def test_get_bars_ticks(
-    score: Score, only_notes_onsets: bool, expected: list[int]
+    score: Score[Tick], only_notes_onsets: bool, expected: list[int]
 ) -> None:
     assert get_bars_ticks(score, only_notes_onsets=only_notes_onsets) == expected
 
@@ -383,31 +456,32 @@ _BEAT = _TPQ  # ticks per beat in 4/4
         # Bug: ceil(max_onset / ticks_per_beat) is an integer, so the last beat is
         # dropped.
         (
-            _build_score([(i * _BEAT, _BEAT) for i in range(4)], _TPQ),
+            ([(i * _BEAT, _BEAT) for i in range(4)], _TPQ),
             True,
             [0, _BEAT, 2 * _BEAT, 3 * _BEAT],
         ),
         # Onsets offset by 1 tick — last onset (BEAT*2+1) is inside beat 2, beat 3
         # excluded.
         (
-            _build_score([(i * _BEAT + 1, _BEAT - 1) for i in range(3)], _TPQ),
+            ([(i * _BEAT + 1, _BEAT - 1) for i in range(3)], _TPQ),
             True,
             [0, _BEAT, 2 * _BEAT],
         ),
         # only_notes_onsets=False uses score.end() (note end, not onset), so a single
         # note spanning 4 beats should yield 4 beat ticks.
         (
-            _build_score([(0, 4 * _BEAT)], _TPQ),
+            ([(0, 4 * _BEAT)], _TPQ),
             False,
             [0, _BEAT, 2 * _BEAT, 3 * _BEAT],
         ),
         # Single note at tick 0 — only beat 0 should be returned.
         (
-            _build_score([(0, _TPQ)], _TPQ),
+            ([(0, _TPQ)], _TPQ),
             True,
             [0],
         ),
     ],
+    indirect=["score"],
     ids=[
         "onsets_on_beats",
         "onsets_offset_by_one",
@@ -416,7 +490,7 @@ _BEAT = _TPQ  # ticks per beat in 4/4
     ],
 )
 def test_get_beats_ticks(
-    score: Score, only_notes_onsets: bool, expected: list[int]
+    score: Score[Tick], only_notes_onsets: bool, expected: list[int]
 ) -> None:
     assert get_beats_ticks(score, only_notes_onsets=only_notes_onsets) == expected
 
@@ -425,17 +499,17 @@ def test_get_beats_ticks(
 def test_get_bars(file_path: Path) -> None:
     save_bars_markers = False
     # Used for debug, this method do not make assertions
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     bars_ticks = miditok.utils.get_bars_ticks(score)
     if save_bars_markers:
         for bar_num, bar_tick in enumerate(bars_ticks):
-            score.markers.append(TextMeta(bar_tick, f"Bar {bar_num + 1}"))
-        score.dump_midi(TEST_LOG_DIR / f"{file_path.stem}_bars.mid")
+            score.markers.append(TextEvent(bar_tick, f"Bar {bar_num + 1}"))
+        score.write_midi(TEST_LOG_DIR / f"{file_path.stem}_bars.mid")
 
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 def test_get_num_notes_per_bar(file_path: Path) -> None:
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     num_notes = miditok.utils.get_num_notes_per_bar(score)
     num_notes_track_indep = miditok.utils.get_num_notes_per_bar(
         score, tracks_indep=True
@@ -447,7 +521,7 @@ def test_get_num_notes_per_bar(file_path: Path) -> None:
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 @pytest.mark.parametrize("max_num_beats", [16], ids=lambda x: f"{x} max beats")
 def test_split_concat_score(file_path: Path, max_num_beats: int) -> None:
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     score_splits = miditok.utils.split_score_per_beats(score, max_num_beats)
     ticks_beat = miditok.utils.get_beats_ticks(score, only_notes_onsets=True)
 
@@ -457,7 +531,7 @@ def test_split_concat_score(file_path: Path, max_num_beats: int) -> None:
     """# Saves each chunk separately (for debug purposes)
     from tests.utils_tests import HERE
     for i, score_split in enumerate(score_splits):
-        score_split.dump_midi(HERE / "score_splits" / f"{i}.mid")"""
+        score_split.write_midi(HERE / "score_splits" / f"{i}.mid")"""
 
     # Concatenate split MIDIs and assert its equal to original one
     end_ticks = [
@@ -474,7 +548,7 @@ def test_split_concat_score(file_path: Path, max_num_beats: int) -> None:
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 def test_split_score_per_tracks(file_path: Path) -> None:
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     score_splits = miditok.utils.split_score_per_tracks(score)
 
     # Check there is the good number of split Scores

@@ -1,0 +1,26 @@
+{
+  "vocab": [
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "NoteOn_60", "NoteOn_61", "NoteOn_62",
+      "NoteOff_60", "NoteOff_61", "NoteOff_62", "Velocity_63", "Velocity_127", "TimeShift_0.1.2",
+      "TimeShift_1.0.2", "TimeShift_1.1.2", "TimeShift_2.0.2"
+    ]
+  ],
+  "ids": [[4, 10, 13, 7, 15, 14, 6, 11, 12, 9]],
+  "decoded": {
+    "tpq": 2,
+    "tempos": [[0, 500000]],
+    "meters": [[0, 4, 4]],
+    "keys": [],
+    "tracks": [
+      {
+        "name": "Acoustic Grand Piano",
+        "program": 0,
+        "is_drum": false,
+        "notes": [[0, 2, 60, 63], [9, 1, 62, 127]],
+        "controls": [],
+        "bends": []
+      }
+    ]
+  }
+}

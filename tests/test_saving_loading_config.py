@@ -19,7 +19,7 @@ from .utils_tests import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-ADDITIONAL_TOKENS_TEST = {
+ADDITIONAL_TOKENS_TEST: dict[str, Any] = {
     "use_chords": False,  # False to speed up tests
     "use_rests": True,
     "use_tempos": True,
@@ -103,7 +103,9 @@ def test_saving_loading_tokenizer(tokenization: str, tmp_path: Path) -> None:
     )
     assert tokenizer == tokenizer2
     if tokenization == "Octuple":
-        tokenizer.vocab[0]["PAD_None"] = 8
+        tokenizer.add_to_vocab("Phrase_Start", vocab_idx=0)
+        token_id = tokenizer[0, "Phrase_Start"]
+        assert tokenizer[0, token_id] == "Phrase_Start"
         assert tokenizer != tokenizer2
 
 
@@ -130,7 +132,8 @@ def test_multitrack_midi_to_tokens_to_midi(
 
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_ONE_TRACK[:3], ids=lambda p: p.name)
-def test_pertok_microtiming_tick_values(file_path: Path) -> None:
+def test_pertok_microtiming_tick_values(file_path: Path, tmp_path: Path) -> None:
+    """Keep the original tick bins when restoring a trained PerTok model."""
     # Create the pertok tokenizer
     cfg = miditok.TokenizerConfig(
         use_chords=False,
@@ -143,8 +146,10 @@ def test_pertok_microtiming_tick_values(file_path: Path) -> None:
     # Train the tokenizer
     tok.train(files_paths=[file_path], vocab_size=1000)
     # Dump the tokenizer to a JSON
-    tok.save("tmp.json")
+    path = tmp_path / "pertok.json"
+    tok.save(path)
     # Reload the tokenizer
-    newtok = miditok.PerTok(params="tmp.json")
-    # Should still have the microtiming_tick_values parameter
-    assert hasattr(newtok, "microtiming_tick_values")
+    newtok = miditok.PerTok(params=path)
+    assert (
+        newtok.microtiming_tick_values.tolist() == tok.microtiming_tick_values.tolist()
+    )

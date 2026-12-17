@@ -1,0 +1,63 @@
+{
+  "vocab": [
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Pitch_60", "Pitch_61", "Pitch_62",
+      "PitchDrum_35", "PitchDrum_36", "PitchDrum_37", "PitchDrum_38", "Bar_None", "Position_0",
+      "Position_1", "Position_2", "Position_3", "Position_4", "Position_5", "Position_6",
+      "Position_7", "Program_0", "Program_24", "Program_-1"
+    ],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "BarPosEnc_0", "BarPosEnc_1",
+      "BarPosEnc_2", "BarPosEnc_3"
+    ],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "PositionPosEnc_None", "PositionPosEnc_0",
+      "PositionPosEnc_1", "PositionPosEnc_2", "PositionPosEnc_3", "PositionPosEnc_4",
+      "PositionPosEnc_5", "PositionPosEnc_6", "PositionPosEnc_7"
+    ],
+    ["PAD_None", "BOS_None", "EOS_None", "MASK_None", "Velocity_63", "Velocity_127"],
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Duration_0.1.2", "Duration_1.0.2",
+      "Duration_1.1.2", "Duration_2.0.2"
+    ]
+  ],
+  "ids": [
+    [
+      [11, 4, 4],
+      [12, 4, 5],
+      [20, 4, 5],
+      [4, 4, 5, 4, 5],
+      [13, 4, 6],
+      [21, 4, 6],
+      [5, 4, 6, 5, 4],
+      [11, 5, 4],
+      [13, 5, 6],
+      [20, 5, 6],
+      [6, 5, 6, 5, 4]
+    ]
+  ],
+  "decoded": {
+    "tpq": 2,
+    "tempos": [[0, 500000]],
+    "meters": [[0, 4, 4]],
+    "keys": [],
+    "tracks": [
+      {
+        "name": "Acoustic Grand Piano",
+        "program": 0,
+        "is_drum": false,
+        "notes": [[0, 2, 60, 63], [9, 1, 62, 127]],
+        "controls": [],
+        "bends": []
+      },
+      {
+        "name": "Acoustic Guitar (nylon)",
+        "program": 24,
+        "is_drum": false,
+        "notes": [[1, 1, 61, 127]],
+        "controls": [],
+        "bends": []
+      }
+    ]
+  }
+}

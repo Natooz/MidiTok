@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from random import seed
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from symusic import Score
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 TOKENIZATIONS = ["REMI", "TSD", "MMM"]
-TOKENIZER_PARAMS = {
+TOKENIZER_PARAMS: dict[str, Any] = {
     "pitch_range": (21, 109),
     "beat_res": {(0, 4): 8, (4, 12): 4},
     "num_velocities": 32,
@@ -74,7 +74,7 @@ def test_attribute_controls_computation(
     tokenizer: miditok.MusicTokenizer = getattr(miditok, tokenization)(
         tokenizer_config=miditok.TokenizerConfig(**tokenizer_params)
     )
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     score = tokenizer.preprocess_score(score)
 
     # Set attribute controls indexes
@@ -131,7 +131,7 @@ def test_tokenizer_training_and_encoding_decoding(
         tokenizer_config=miditok.TokenizerConfig(**TOKENIZER_PARAMS)
     )
 
-    training_kwargs = {}
+    training_kwargs: dict[str, Any] = {}
     if model == "WordPiece":
         training_kwargs["max_input_chars_per_word"] = (
             WORDPIECE_MAX_INPUT_CHARS_PER_WORD_BAR

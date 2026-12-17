@@ -17,7 +17,7 @@ from torch import (
 )
 
 import miditok
-from miditok.utils.utils import miditoolkit_to_symusic
+from miditok.utils import miditoolkit_to_symusic
 
 from .utils_tests import HERE, MIDI_PATHS_ALL
 
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
     import miditoolkit
     import symusic
-    from symusic import Score, Track
+    from symusic import Score, Tick, Track
 
 
 def test_convert_tensors() -> None:
@@ -50,7 +50,7 @@ def test_tokenize_datasets_file_tree(tmp_path: Path) -> None:
     json_paths = list(tmp_path.glob("**/*.json"))
     json_paths.sort(key=lambda x: x.stem)
     midi_paths.sort(key=lambda x: x.stem)
-    for json_path, midi_path in zip(json_paths, midi_paths, strict=False):
+    for json_path, midi_path in zip(json_paths, midi_paths, strict=True):
         assert json_path.relative_to(tmp_path).with_suffix(
             ".test"
         ) == midi_path.relative_to(HERE).with_suffix(".test"), (
@@ -62,8 +62,10 @@ def test_tokenize_datasets_file_tree(tmp_path: Path) -> None:
     tokenizer.tokenize_dataset(midi_paths, tmp_path, overwrite_mode=False)
 
 
-def are_notes_equals(note1: miditoolkit.Note, note2: symusic.Note) -> bool:
-    attrs_to_check = ("start", "pitch", "velocity", "end")
+def are_notes_equals(note1: miditoolkit.Note, note2: symusic.Note[Tick]) -> bool:
+    if note1.start != note2.time:
+        return False
+    attrs_to_check = ("pitch", "velocity", "end")
     for attr_to_check in attrs_to_check:
         if getattr(note1, attr_to_check) != getattr(note2, attr_to_check):
             return False
@@ -71,20 +73,22 @@ def are_notes_equals(note1: miditoolkit.Note, note2: symusic.Note) -> bool:
 
 
 def are_control_changes_equals(
-    cc1: miditoolkit.ControlChange, cc2: symusic.ControlChange
+    cc1: miditoolkit.ControlChange, cc2: symusic.ControlChange[Tick]
 ) -> bool:
     return cc1.time == cc2.time and cc1.number == cc2.number and cc1.value == cc2.value
 
 
-def are_pitch_bends_equals(pb1: miditoolkit.PitchBend, pb2: symusic.PitchBend) -> bool:
+def are_pitch_bends_equals(
+    pb1: miditoolkit.PitchBend, pb2: symusic.PitchBend[Tick]
+) -> bool:
     return pb1.time == pb2.time and pb1.pitch == pb2.value
 
 
-def are_pedals_equals(sp1: miditoolkit.Pedal, sp2: symusic.Pedal) -> bool:
+def are_pedals_equals(sp1: miditoolkit.Pedal, sp2: symusic.Pedal[Tick]) -> bool:
     return sp1.start == sp2.time and sp1.end == sp2.time + sp2.duration
 
 
-def are_tracks_equals(track1: Instrument, track2: Track) -> int:
+def are_tracks_equals(track1: Instrument, track2: Track[Tick]) -> int:
     err = 0
     for attr_ in ("program", "is_drum"):
         if getattr(track1, attr_) != getattr(track2, attr_):
@@ -116,7 +120,8 @@ def are_tracks_equals(track1: Instrument, track2: Track) -> int:
                 last_pedal_on_time = None
             elif last_pedal_on_time is None and control_change.value >= 64:
                 last_pedal_on_time = control_change.time
-        for sp1, sp2 in zip(pedals_track1, track2.pedals, strict=False):
+        pedals = track2.pedals()
+        for sp1, sp2 in zip(pedals_track1, pedals, strict=False):
             if not are_pedals_equals(sp1, sp2):
                 err += 1
 
@@ -124,15 +129,15 @@ def are_tracks_equals(track1: Instrument, track2: Track) -> int:
 
 
 def are_tempos_equals(
-    tempo_change1: miditoolkit.TempoChange, tempo_change2: symusic.Tempo
+    tempo_change1: miditoolkit.TempoChange, tempo_change2: symusic.Tempo[Tick]
 ) -> bool:
     return tempo_change1.time == tempo_change2.time and round(
         tempo_change1.tempo, 3
-    ) == round(tempo_change2.tempo, 3)
+    ) == round(tempo_change2.qpm, 3)
 
 
 def are_time_signatures_equals(
-    time_sig1: miditoolkit.TimeSignature, time_sig2: symusic.TimeSignature
+    time_sig1: miditoolkit.TimeSignature, time_sig2: symusic.TimeSignature[Tick]
 ) -> bool:
     return (
         time_sig1.time == time_sig2.time
@@ -142,7 +147,7 @@ def are_time_signatures_equals(
 
 
 def are_key_signatures_equals(
-    key_sig1: miditoolkit.KeySignature, key_sig2: symusic.KeySignature
+    key_sig1: miditoolkit.KeySignature, key_sig2: symusic.KeySignature[Tick]
 ) -> bool:
     # if key_sig1.time != key_sig2.time or key_sig1.key_number != key_sig2.key:
     # we don't test key signatures as they are decoded differently
@@ -150,22 +155,22 @@ def are_key_signatures_equals(
 
 
 def are_lyrics_or_markers_equals(
-    lyric1: miditoolkit.Lyric, lyric2: symusic.core.TextMetaTick
+    lyric1: miditoolkit.Lyric | miditoolkit.Marker, lyric2: symusic.TextEvent[Tick]
 ) -> bool:
     return lyric1.time == lyric2.time and lyric1.text == lyric2.text
 
 
-def are_midis_equals(midi_mtk: MidiFile, midi_sms: Score) -> bool:
+def are_midis_equals(midi_mtk: MidiFile, midi_sms: Score[Tick]) -> bool:
     err = 0
 
-    assert midi_mtk.ticks_per_beat == midi_sms.ticks_per_quarter
+    assert midi_mtk.ticks_per_beat == midi_sms.tpq
     if len(midi_mtk.tempo_changes) != len(midi_sms.tempos):
         num_same_consecutive_tempos = 0
-        previous_tempo = midi_sms.tempos[0].tempo
+        previous_tempo = midi_sms.tempos[0].qpm
         for tempo in midi_sms.tempos[1:]:
-            if tempo.tempo == previous_tempo:
+            if tempo.qpm == previous_tempo:
                 num_same_consecutive_tempos += 1
-            previous_tempo = tempo.tempo
+            previous_tempo = tempo.qpm
         if len(midi_mtk.tempo_changes) + num_same_consecutive_tempos != len(
             midi_sms.tempos
         ):
@@ -219,6 +224,7 @@ def are_midis_equals(midi_mtk: MidiFile, midi_sms: Score) -> bool:
 
 def test_miditoolkit_to_symusic() -> None:
     midi = MidiFile(MIDI_PATHS_ALL[0])
+
     score = miditoolkit_to_symusic(midi)
 
     assert are_midis_equals(midi, score)

@@ -34,6 +34,7 @@ from .utils_tests import (
     TEST_LOG_DIR,
     TOKENIZER_CONFIG_KWARGS,
     adjust_tok_params_for_tests,
+    is_flat,
     tokenize_and_check_equals,
 )
 
@@ -249,8 +250,13 @@ def _test_tokenize(
         errors as a single file, with all tracks appended altogether.
     """
     # Reads the music file and add pedal messages to make sure there are some
+    file_path = Path(file_path)
     try:
-        score = Score(Path(file_path))
+        score = (
+            Score.read_abc(file_path)
+            if file_path.suffix == ".abc"
+            else Score.read_midi(file_path)
+        )
     except SCORE_LOADING_EXCEPTION as e:
         pytest.skip(f"Error when loading {file_path.name}: {e}")
 
@@ -273,15 +279,15 @@ def _test_tokenize(
                 score_ref.tracks.insert(i + 1, score_decoded.tracks[i])
             score_ref.markers.extend(score_decoded.markers)
         else:
-            score_decoded.dump_midi(
+            score_decoded.write_midi(
                 TEST_LOG_DIR / f"{file_path.stem}_{tokenization}_decoded.mid"
             )
-        score_ref.dump_midi(TEST_LOG_DIR / f"{file_path.stem}_{tokenization}.mid")
+        score_ref.write_midi(TEST_LOG_DIR / f"{file_path.stem}_{tokenization}.mid")
 
     assert not has_errors
 
 
-def _id_tok(tok_params_set: tuple[str, dict]) -> str:
+def _id_tok(tok_params_set: tuple[str, dict[str, Any]]) -> str:
     """
     Return the "id" of a tokenizer params set.
 
@@ -328,9 +334,10 @@ def test_abc_to_tokens_to_abc(
     "ignore:Key signatures are not supported by "
     "(CPWord|Octuple|MuMIDI|Structured),:UserWarning"
 )
-def test_key_signatures_round_trip() -> None:
+@pytest.mark.parametrize("tokenization", ALL_TOKENIZATIONS)
+def test_key_signatures_round_trip(tokenization: str) -> None:
     """Test that key signatures are encoded and decoded back identically."""
-    score = Score(480)
+    score = Score(tpq=480)
     score.tracks.append(
         Track(
             program=0,
@@ -341,48 +348,40 @@ def test_key_signatures_round_trip() -> None:
     score.tracks.append(
         Track(program=24, is_drum=False, notes=[Note(120, 240, 67, 100)])
     )
-    score.key_signatures.append(KeySignature(0, 3, 1))
+    key = KeySignature(0, 3, True)  # noqa: FBT003
+    score.key_signatures.append(key)
 
-    tokenizations_params = {
-        "BEAT": {},
-        "REMI": {},
-        "TSD": {},
-        "MIDILike": {},
-        "PerTok": {
+    if tokenization == "MMM":
+        # MMM duplicates global tokens per track and decodes only the first copy.
+        for base_tokenization in MMM_BASE_TOKENIZATIONS:
+            config = miditok.TokenizerConfig(
+                use_key_signatures=True, base_tokenizer=base_tokenization
+            )
+            tokenizer = miditok.MMM(tokenizer_config=config)
+            assert tokenizer.config.use_key_signatures
+            tokens = tokenizer(score)
+            assert isinstance(tokens, miditok.TokSequence)
+            assert is_flat(tokens.tokens)
+            assert tokens.tokens.count("KeySig_3:1") == len(score.tracks)
+            assert list(tokenizer(tokens).key_signatures) == [key]
+        return
+
+    params: dict[str, Any] = {}
+    if tokenization == "PerTok":
+        params = {
             "beat_res": {(0, 128): 4, (0, 32): 3},
             "use_microtiming": True,
             "ticks_per_quarter": 220,
             "max_microtiming_shift": 0.25,
             "num_microtiming_bins": 110,
-        },
-    }
-    for tokenization, params in tokenizations_params.items():
-        config = miditok.TokenizerConfig(use_key_signatures=True, **params)
-        tokenizer = getattr(miditok, tokenization)(tokenizer_config=config)
-        assert tokenizer.config.use_key_signatures
-
-        tokens = tokenizer(score)
-        decoded = tokenizer(tokens)
-        assert list(decoded.key_signatures) == [KeySignature(0, 3, 1)]
-
-    # MMM duplicates global tokens per track and decodes them from the first one only.
-    for base_tokenization in MMM_BASE_TOKENIZATIONS:
-        config = miditok.TokenizerConfig(
-            use_key_signatures=True, base_tokenizer=base_tokenization
-        )
-        tokenizer = miditok.MMM(tokenizer_config=config)
-        assert tokenizer.config.use_key_signatures
-
-        tokens = tokenizer(score)
-        assert tokens.tokens.count("KeySig_3:1") == len(score.tracks)
-        decoded = tokenizer(tokens)
-        assert list(decoded.key_signatures) == [KeySignature(0, 3, 1)]
-
-    # Compound tokenizations do not support key signatures and must disable it
-    for tokenization in ("CPWord", "Octuple", "MuMIDI", "Structured"):
-        config = miditok.TokenizerConfig(use_key_signatures=True)
-        tokenizer = getattr(miditok, tokenization)(tokenizer_config=config)
+        }
+    config = miditok.TokenizerConfig(use_key_signatures=True, **params)
+    tokenizer = getattr(miditok, tokenization)(tokenizer_config=config)
+    if tokenization in ("CPWord", "Octuple", "MuMIDI", "Structured"):
         assert not tokenizer.config.use_key_signatures
+    else:
+        assert tokenizer.config.use_key_signatures
+        assert list(tokenizer(tokenizer(score)).key_signatures) == [key]
 
 
 @pytest.mark.parametrize("tokenization", ["REMI", "TSD", "MIDILike", "PerTok"])
@@ -392,7 +391,7 @@ def test_control_changes_round_trip(
     tokenization: str, control_change_n_bins: int, use_programs: bool, tmp_path: Path
 ) -> None:
     """Check CC value categories, command ordering and saved-tokenizer round trips."""
-    score = Score(480)
+    score = Score(tpq=480)
     track = Track(program=0, is_drum=False, name="control_changes")
     track.notes.append(Note(0, 240, 60, 100))
     track.notes.append(Note(480, 240, 62, 100))
@@ -503,7 +502,7 @@ def test_control_changes_sustain_precedence(
     sustain_pedal_duration: bool,
 ) -> None:
     """Keep exactly one sustain representation, including after MIDI export."""
-    score = Score(480)
+    score = Score(tpq=480)
     score.tracks.append(
         Track(
             notes=[Note(0, 960, 60, 80)],
@@ -520,7 +519,7 @@ def test_control_changes_sustain_precedence(
         )
     )
     # MIDI loading provides both raw CC64 messages and derived pedal intervals.
-    score = Score.from_midi(score.dumps_midi())
+    score = Score.from_midi(score.to_midi())
     config = miditok.TokenizerConfig(
         use_control_changes=use_control_changes,
         control_change_numbers=[101, 100, 6, 96, 1] + ([64] if include_cc64 else []),
@@ -558,10 +557,9 @@ def test_control_changes_sustain_precedence(
         127,
         0,
     ]
-    reloaded = Score.from_midi(decoded.dumps_midi())
-    assert [(pedal.time, pedal.duration) for pedal in reloaded.tracks[0].pedals] == [
-        (0, reloaded.ticks_per_quarter)
-    ]
+    reloaded = Score.from_midi(decoded.to_midi())
+    pedals = reloaded.tracks[0].pedals()
+    assert [(pedal.time, pedal.duration) for pedal in pedals] == [(0, reloaded.tpq)]
 
 
 @pytest.mark.parametrize("control_change_n_bins", [0, 1, 129])
@@ -592,7 +590,7 @@ def test_beat_tokenizer_patterns(
     assert tokenizer.config.use_programs
     assert tokenizer.config.one_token_stream_for_programs
     assert tokenizer.one_token_stream
-    score = Score(480)
+    score = Score(tpq=480)
     score.tracks.append(
         Track(
             notes=[
@@ -642,8 +640,8 @@ def test_beat_tokenizer_patterns(
         Note(1920, 480, 64, 80),
     ]
     assert list(decoded.tracks[0].notes) == expected_notes
-    assert "Step" not in tokenizer.tokens_types_graph
-    assert "Duration" not in tokenizer.tokens_types_graph
+    assert not tokenizer.token_ids_of_type("Step")
+    assert not tokenizer.token_ids_of_type("Duration")
     assert len(tokenizer.token_ids_of_type("Pattern")) == 81
     assert tokenizer.preprocess_score(score) == tokenizer.preprocess_score(
         tokenizer.preprocess_score(score)
@@ -660,7 +658,7 @@ def test_beat_multitrack_and_meters(tmp_path: Path) -> None:
         num_velocities=127,
     )
     tokenizer = miditok.BEAT(config)
-    score = Score(480)
+    score = Score(tpq=480)
     score.time_signatures = [
         TimeSignature(0, 3, 8),
         TimeSignature(1440, 6, 8),
@@ -675,6 +673,7 @@ def test_beat_multitrack_and_meters(tmp_path: Path) -> None:
     original = score.copy()
     tokens = tokenizer(score)
     assert score == original
+    assert is_flat(tokens.tokens)
     first_beat = tokens.tokens[tokens.tokens.index("Beat_None") + 1 :]
     first_beat = first_beat[: first_beat.index("Beat_None")]
     assert [token for token in first_beat if token.startswith("Program_")] == [
@@ -687,10 +686,10 @@ def test_beat_multitrack_and_meters(tmp_path: Path) -> None:
     )
     assert not has_errors
     guitar = next(track for track in decoded.tracks if track.program == 24)
-    assert guitar.notes[0].duration == 10 * decoded.ticks_per_quarter
+    assert guitar.notes[0].duration == 10 * decoded.tpq
     assert [tempo.time for tempo in expected.tempos] == [
         0,
-        6 * expected.ticks_per_quarter // 4,
+        6 * expected.tpq // 4,
     ]
     tokenizer.save(tmp_path)
     restored = miditok.BEAT(params=tmp_path / DEFAULT_TOKENIZER_FILE_NAME)
@@ -701,7 +700,7 @@ def test_beat_multitrack_and_meters(tmp_path: Path) -> None:
 def test_beat_overlaps_and_long_sustain(use_velocities: bool) -> None:
     """Truncate overlapping pitches and sustain beyond duration-vocabulary limits."""
     tokenizer = miditok.BEAT(miditok.TokenizerConfig(use_velocities=use_velocities))
-    score = Score(4)
+    score = Score(tpq=4)
     score.tracks.append(
         Track(
             notes=[
@@ -724,7 +723,7 @@ def test_beat_empty_score() -> None:
     tokenizer = miditok.BEAT(
         miditok.TokenizerConfig(use_tempos=True, use_time_signatures=True)
     )
-    score = Score(480)
+    score = Score(tpq=480)
     tokens = tokenizer(score)
     assert tokens.tokens[-2:] == ["Beat_None", "Rest_None"]
     assert not tokenizer(tokens).tracks
@@ -733,7 +732,7 @@ def test_beat_empty_score() -> None:
 def test_beat_grid_splitting() -> None:
     """Split sustain-only passages into six eighth-note beats per 6/8 bar."""
     tokenizer = miditok.BEAT(miditok.TokenizerConfig(use_time_signatures=True))
-    score = Score(4)
+    score = Score(tpq=4)
     score.time_signatures = [TimeSignature(0, 6, 8)]
     score.tracks = [Track(notes=[Note(0, 36, 60, 80)])]
     sequence = tokenizer(score)
@@ -741,15 +740,19 @@ def test_beat_grid_splitting() -> None:
     bars = sequence.split_per_bars()
     assert len(beats) == 18
     assert len(bars) == 3
-    assert all(beat.tokens.count("Beat_None") == 1 for beat in beats)
-    assert all(bar.tokens.count("Beat_None") == 6 for bar in bars)
+    assert all(
+        is_flat(beat.tokens) and beat.tokens.count("Beat_None") == 1 for beat in beats
+    )
+    assert all(
+        is_flat(bar.tokens) and bar.tokens.count("Beat_None") == 6 for bar in bars
+    )
     assert [token for beat in beats for token in beat.tokens] == sequence.tokens
 
 
 def test_beat_default_single_stream() -> None:
     """Encode program tokens in a single stream with the default configuration."""
     tokenizer = miditok.BEAT()
-    score = Score(4)
+    score = Score(tpq=4)
     score.tracks = [
         Track(program=40, notes=[Note(0, 4, 72, 90)]),
         Track(program=0, notes=[Note(0, 4, 60, 90)]),
@@ -783,7 +786,7 @@ def test_beat_same_program_tracks(
             use_time_signatures=True,
         )
     )
-    score = Score(time_signature[1])
+    score = Score(tpq=time_signature[1])
     score.time_signatures = [TimeSignature(0, *time_signature)]
     score.tracks = [
         # The first track starts after the second, then falls silent and returns.
@@ -804,10 +807,12 @@ def test_beat_same_program_tracks(
     program_token = "Program_-1" if is_drum else "Program_0"
     beats = tokens.split_per_beats()
     assert len(beats) == 7
-    assert all(beat.tokens.count(program_token) == 3 for beat in beats)
+    assert all(
+        is_flat(beat.tokens) and beat.tokens.count(program_token) == 3 for beat in beats
+    )
     # Beat six is silent for all three tracks; their slots must still be present.
     assert beats[5].tokens == ["Beat_None", *([program_token, "Rest_None"] * 3)]
-    decoded = tokenizer(tokens).resample(score.ticks_per_quarter)
+    decoded = tokenizer(tokens).resample(score.tpq)
     expected_tracks = sorted(
         preprocessed.tracks, key=lambda track: 128 if track.is_drum else track.program
     )
@@ -837,16 +842,16 @@ def test_beat_key_signatures(use_tempos: bool, tmp_path: Path) -> None:
             use_tempos=use_tempos,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480)
     score.time_signatures = [TimeSignature(0, 4, 4), TimeSignature(1920, 3, 4)]
     score.tempos = [Tempo(0, 120), Tempo(240, 90)]
     score.key_signatures = [
-        KeySignature(0, -1, 0),
-        KeySignature(240, 1, 0),
-        KeySignature(480, 2, 1),
-        KeySignature(1920, -3, 0),
-        KeySignature(2400, 4, 1),
-        KeySignature(4560, 5, 0),
+        KeySignature(0, -1, False),  # noqa: FBT003
+        KeySignature(240, 1, False),  # noqa: FBT003
+        KeySignature(480, 2, True),  # noqa: FBT003
+        KeySignature(1920, -3, False),  # noqa: FBT003
+        KeySignature(2400, 4, True),  # noqa: FBT003
+        KeySignature(4560, 5, False),  # noqa: FBT003
     ]
     score.tracks = [
         Track(program=0, notes=[Note(0, 2400, 60, 80)]),
@@ -854,16 +859,17 @@ def test_beat_key_signatures(use_tempos: bool, tmp_path: Path) -> None:
     ]
     original = score.copy()
     expected_keys = [
-        KeySignature(0, -1, 0),
-        KeySignature(1920, -3, 0),
-        KeySignature(3360, 4, 1),
-        KeySignature(4800, 5, 0),
+        KeySignature(0, -1, False),  # noqa: FBT003
+        KeySignature(1920, -3, False),  # noqa: FBT003
+        KeySignature(3360, 4, True),  # noqa: FBT003
+        KeySignature(4800, 5, False),  # noqa: FBT003
     ]
     preprocessed = tokenizer.preprocess_score(score)
     assert score == original
     assert list(preprocessed.resample(480).key_signatures) == expected_keys
     assert tokenizer.preprocess_score(preprocessed) == preprocessed
     tokens = tokenizer(score)
+    assert is_flat(tokens.tokens)
     assert [token for token in tokens.tokens if token.startswith("KeySig_")] == [
         "KeySig_-1:0",
         "KeySig_-3:0",
@@ -893,7 +899,7 @@ def test_beat_meter_resolution(
             num_velocities=127,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480)
     score.time_signatures = [TimeSignature(0, *time_signature)]
     assert tokenizer.config.use_time_signatures
     numerator, denominator = time_signature
@@ -907,8 +913,9 @@ def test_beat_meter_resolution(
         )
     ]
     preprocessed = tokenizer.preprocess_score(score)
-    assert preprocessed.ticks_per_quarter == denominator
+    assert preprocessed.tpq == denominator
     tokens = tokenizer(score)
+    assert is_flat(tokens.tokens)
     assert tokens.tokens.count("Beat_None") == numerator
     assert "Pattern_51" in tokens.tokens
     assert tokens.tokens.count("Pattern_80") == numerator - 1
@@ -942,7 +949,7 @@ def test_beat_sustain_across_denominator_changes(
             num_velocities=127,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480)
     score.time_signatures = [TimeSignature(*time_sig) for time_sig in time_signatures]
     score.tracks = [Track(notes=[Note(*note) for note in notes])]
     preprocessed = tokenizer.preprocess_score(score)
@@ -965,12 +972,12 @@ def test_beat_key_signature_before_final_meter_change() -> None:
             use_time_signatures=True,
         )
     )
-    score = Score(480)
+    score = Score(tpq=480)
     score.time_signatures = [TimeSignature(0, 4, 4), TimeSignature(1920, 3, 4)]
-    score.key_signatures = [KeySignature(1440, 2, 1)]
+    score.key_signatures = [KeySignature(1440, 2, True)]  # noqa: FBT003
     score.tracks = [Track(notes=[Note(0, 480, 60, 80)])]
     decoded = tokenizer(tokenizer(score)).resample(480)
     assert list(decoded.key_signatures) == [
-        KeySignature(0, 0, 0),
-        KeySignature(1920, 2, 1),
+        KeySignature(0, 0, False),  # noqa: FBT003
+        KeySignature(1920, 2, True),  # noqa: FBT003
     ]

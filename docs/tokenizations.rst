@@ -171,29 +171,24 @@ MMM
 ------------------------
 
 .. autoclass:: miditok.MMM
+    :members:
     :show-inheritance:
 
 PerTok
 ------------------------
 
 .. autoclass:: miditok.PerTok
+    :members:
     :show-inheritance:
 
 
 Create yours
 ------------------------
 
-You can easily create your own tokenizer and benefit from the MidiTok framework. Just create a class inheriting from :class:`miditok.MusicTokenizer`, and override:
-
-* :py:func:`miditok.MusicTokenizer._add_time_events` to create time events from global and track events;
-* :py:func:`miditok.MusicTokenizer._tokens_to_score` to decode tokens into a ``Score`` object;
-* :py:func:`miditok.MusicTokenizer._create_vocabulary` to create the tokenizer's vocabulary;
-* :py:func:`miditok.MusicTokenizer._create_token_types_graph` to create the possible token types successions (used for eval only).
-
-If needed, you can override the methods:
-
-* :py:func:`miditok.MusicTokenizer._score_to_tokens` the main method calling specific tokenization methods;
-* :py:func:`miditok.MusicTokenizer._create_track_events` to include special track events;
-* :py:func:`miditok.MusicTokenizer._create_global_events` to include special global events.
-
-If you think people can benefit from it, feel free to send a pull request on `Github <https://github.com/Natooz/MidiTok>`_.
+Start with the :ref:`custom-remi` example to extend a built-in tokenizer.
+For a new representation, subclass :class:`miditok.MusicTokenizer`.
+Override ``_create_base_vocabulary`` for labels, ``_add_time_events`` for
+timing and ``_tokens_to_score`` for reconstruction. The hooks
+``_create_global_events`` and ``_create_track_events`` let you change how
+score events are collected. Override ``_score_to_tokens`` to replace the
+encoding stage as a whole.
