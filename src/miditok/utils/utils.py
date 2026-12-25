@@ -1001,7 +1001,8 @@ def get_deepest_common_subdir(paths: Sequence[Path]) -> Path:
     :return: path of the deepest common subdirectory from the paths
     """
     all_parts = [path.resolve().parent.parts for path in paths]
-    max_depth = max(len(parts) for parts in all_parts)
+    # Stop at the shallowest path, the others have no part to compare beyond it
+    max_depth = min(len(parts) for parts in all_parts)
     root_parts = []
     for depth in range(max_depth):
         if len({parts[depth] for parts in all_parts}) > 1:

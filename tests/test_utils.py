@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from copy import copy
 from math import ceil
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from symusic import (
@@ -17,6 +20,7 @@ from symusic import (
     Tempo,
     TextMeta,
     TimeSignature,
+    Track,
 )
 from symusic.core import NoteTickList
 
@@ -42,9 +46,6 @@ from .utils_tests import (
     check_scores_equals,
     del_invalid_time_sig,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_containers_assertions() -> None:
@@ -495,3 +496,103 @@ def test_split_score_per_tracks(file_path: Path) -> None:
 def test_filter_dataset() -> None:
     files_paths = MIDI_PATHS_MULTITRACK + MIDI_PATHS_CORRUPTED
     assert miditok.utils.filter_dataset(files_paths) == MIDI_PATHS_MULTITRACK
+
+
+def _write_midi(path: Path, num_notes: int = 400) -> Path:
+    score = Score(480)
+    track = Track()
+    for i in range(num_notes):
+        track.notes.append(Note(i * 96, 48, 60, 80))
+    score.tracks.append(track)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    score.dump_midi(path)
+    return path
+
+
+def test_split_files_for_training_relative_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    paths = [
+        _write_midi(Path("data/a.mid")),
+        _write_midi(Path("data/b.mid")),
+    ]
+    paths[0] = Path("data/../data/a.mid")
+
+    chunks = miditok.utils.split_files_for_training(
+        paths, REMI(), Path("out"), 100, 1.0, num_overlap_bars=0
+    )
+
+    assert all(chunk.is_file() for chunk in chunks)
+    assert {chunk.parent for chunk in chunks} == {Path("out")}
+
+
+def test_split_files_for_training_different_depths(tmp_path: Path) -> None:
+    paths = [
+        _write_midi(tmp_path / "data" / "a.mid"),
+        _write_midi(tmp_path / "data" / "sub" / "b.mid"),
+    ]
+    save_dir = tmp_path / "out"
+
+    chunks = miditok.utils.split_files_for_training(
+        paths, REMI(), save_dir, 100, 1.0, num_overlap_bars=0
+    )
+
+    assert {chunk.parent for chunk in chunks} == {save_dir, save_dir / "sub"}
+
+
+def test_split_files_for_training_marker(tmp_path: Path) -> None:
+    paths = [_write_midi(tmp_path / "data" / "a.mid")]
+    save_dir = tmp_path / "out"
+    code = (
+        "import sys; from pathlib import Path; from miditok import REMI; "
+        "from miditok.utils import split_files_for_training; "
+        "print(len(split_files_for_training([Path(sys.argv[1])], REMI(), "
+        "Path(sys.argv[2]), int(sys.argv[3]), 1.0, num_overlap_bars=0)))"
+    )
+
+    def split_in_new_process(max_seq_len: int, hash_seed: int) -> int:
+        args = [str(paths[0]), str(save_dir), str(max_seq_len)]
+        output = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", code, *args],
+            env={**os.environ, "PYTHONHASHSEED": str(hash_seed)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return int(output.stdout.split()[-1])
+
+    assert split_in_new_process(50, 1) == 7
+    # Other parameters: split again, without returning or leaving the older chunks
+    assert split_in_new_process(200, 1) == 2
+    assert sorted(p.name for p in save_dir.glob("*.mid")) == ["a_0.mid", "a_1.mid"]
+    assert len(list(save_dir.glob(".*"))) == 1
+    # Same parameters in another process: the files are not split again
+    first_chunk = save_dir / "a_0.mid"
+    modification_time = first_chunk.stat().st_mtime_ns
+    assert split_in_new_process(200, 2) == 2
+    assert first_chunk.stat().st_mtime_ns == modification_time
+    assert len(list(save_dir.glob(".*"))) == 1
+
+
+def test_split_files_for_training_symlinked_file(tmp_path: Path) -> None:
+    data_dir = tmp_path.resolve() / "data"
+    target = _write_midi(data_dir / "targets" / "real.mid")
+    other = _write_midi(data_dir / "other" / "a.mid")
+    link = data_dir / "links" / "link.mid"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    save_dir = tmp_path / "out"
+
+    chunks = miditok.utils.split_files_for_training(
+        [link, other], REMI(), save_dir, 100, 1.0, num_overlap_bars=0
+    )
+
+    # the chunks of the link stay where the link is, not where its target is
+    assert {chunk.parent for chunk in chunks} == {
+        save_dir / "links",
+        save_dir / "other",
+    }
