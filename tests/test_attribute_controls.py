@@ -6,10 +6,10 @@ from random import seed
 from typing import TYPE_CHECKING, Literal
 
 import pytest
-from symusic import Score
+from symusic import Note, Score, Track
 
 import miditok
-from miditok.attribute_controls import create_random_ac_indexes
+from miditok.attribute_controls import TrackOnsetPolyphony, create_random_ac_indexes
 
 from .utils_tests import (
     BARS_RANDOM_RATIO_RANGE,
@@ -98,6 +98,25 @@ def test_attribute_controls_computation(
         tokenizer, score, tokens, ac_indexes
     )
     assert len(injection_errors) == 0
+
+
+@pytest.mark.parametrize(
+    ("num_notes_per_onset", "expected_min", "expected_max"),
+    [((3, 3, 3), 3, 3), ((2, 4, 3), 2, 4), ((1, 2), 1, 2), ((8, 7), 6, 6)],
+)
+def test_track_onset_polyphony(
+    num_notes_per_onset: Sequence[int], expected_min: int, expected_max: int
+) -> None:
+    track = Track()
+    for onset_idx, num_notes in enumerate(num_notes_per_onset):
+        for i in range(num_notes):
+            track.notes.append(Note(onset_idx * 480, 480, 60 + i, 90))
+
+    controls = TrackOnsetPolyphony(1, 6).compute(track, 480, [0], [0], [0])
+    assert [str(control) for control in controls] == [
+        f"ACTrackOnsetPolyphonyMin_{expected_min}",
+        f"ACTrackOnsetPolyphonyMax_{expected_max}",
+    ]
 
 
 @pytest.mark.parametrize("tokenization", TOKENIZATIONS)

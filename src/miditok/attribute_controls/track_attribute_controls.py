@@ -68,18 +68,11 @@ class TrackOnsetPolyphony(AttributeControl):
         notes_soa = track.notes.numpy()
         _, counts_onsets = np.unique(notes_soa["time"], return_counts=True)
         onset_poly_min, onset_poly_max = np.min(counts_onsets), np.max(counts_onsets)
-        onset_poly_min = min(onset_poly_min, self.min_polyphony)
+        min_poly = min(max(onset_poly_min, self.min_polyphony), self.max_polyphony)
+        max_poly = min(onset_poly_max, self.max_polyphony)
         return [
-            Event(
-                "ACTrackOnsetPolyphonyMin",
-                max(onset_poly_min, self.min_polyphony),
-                -1,
-            ),
-            Event(
-                "ACTrackOnsetPolyphonyMax",
-                min(onset_poly_max, self.max_polyphony),
-                -1,
-            ),
+            Event("ACTrackOnsetPolyphonyMin", min_poly, -1),
+            Event("ACTrackOnsetPolyphonyMax", max_poly, -1),
         ]
 
 
