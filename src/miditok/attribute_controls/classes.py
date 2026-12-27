@@ -59,6 +59,23 @@ class AttributeControl(ABC):
         raise NotImplementedError
 
 
+def _get_bar_content(
+    soa: dict[str, np.ndarray], bar_start: int, bar_end: int | None
+) -> dict[str, np.ndarray]:
+    """
+    Return the elements of a structure of arrays that start within a bar.
+
+    :param soa: structure of arrays, sorted by time.
+    :param bar_start: tick of the beginning of the bar.
+    :param bar_end: tick of the end of the bar (exclusive). If ``None`` is given, all
+        the elements from ``bar_start`` are returned.
+    :return: structure of arrays with the content of the bar.
+    """
+    start_idx = np.searchsorted(soa["time"], bar_start)
+    end_idx = None if bar_end is None else np.searchsorted(soa["time"], bar_end)
+    return {key: value[start_idx:end_idx] for key, value in soa.items()}
+
+
 class BarAttributeControl(AttributeControl, ABC):
     """Base class for bar-level attribute controls."""
 
@@ -94,81 +111,33 @@ class BarAttributeControl(AttributeControl, ABC):
         pitch_bends_soa = track.pitch_bends.numpy()
         bar_ticks_track = ticks_bars[np.where(ticks_bars <= notes_soa["time"][-1])[0]]
 
-        # Iterate over each bar
-        # The bars idx should be sorted, so we can store note idx to speed up the
-        # notes search process with np.where
-        note_start_idx = control_start_idx = pitch_bend_start_idx = 0
+        # Iterate over the selected bars
         for bar_idx in bars_idx:
-            # Skip this bar if it is beyond the content of the current track
+            # Stop if the bar is beyond the content of the current track
             if bar_idx >= len(bar_ticks_track):
-                continue
-            # This is the last bar, idx of end note is `None`
-            if bar_idx == len(bar_ticks_track) - 1:
-                note_end_idx = control_end_idx = pitch_bend_end_idx = None  # last bar
-            # Get the idx of the last note of the current bar
-            else:
-                idx_notes = np.where(
-                    notes_soa["time"][note_start_idx:] >= bar_ticks_track[bar_idx + 1]
-                )[0]
-                # if len == 0, there is no notes after the current bar
-                note_end_idx = (
-                    None if len(idx_notes) == 0 else idx_notes[0] + note_start_idx
-                )
-                idx_controls = np.where(
-                    controls_soa["time"][control_start_idx:]
-                    >= bar_ticks_track[bar_idx + 1]
-                )[0]
-                control_end_idx = (
-                    None
-                    if len(idx_controls) == 0
-                    else idx_controls[0] + control_start_idx
-                )
-                idx_pitch_bends = np.where(
-                    pitch_bends_soa["time"][pitch_bend_start_idx:]
-                    >= bar_ticks_track[bar_idx + 1]
-                )[0]
-                pitch_bend_end_idx = (
-                    None
-                    if len(idx_pitch_bends) == 0
-                    else idx_pitch_bends[0] + pitch_bend_start_idx
-                )
+                break
+            bar_start = bar_ticks_track[bar_idx]
+            # The last bar takes everything until the end of the track
+            bar_end = (
+                bar_ticks_track[bar_idx + 1]
+                if bar_idx + 1 < len(bar_ticks_track)
+                else None
+            )
 
             # Compute attribute if the bar is not empty
-            if note_end_idx is None or (
-                note_end_idx and note_end_idx > note_start_idx + 1
-            ):
-                notes_soa_bar = {
-                    key: value[note_start_idx:note_end_idx]
-                    for key, value in notes_soa.items()
-                }
-                controls_soa_bar = {
-                    key: value[control_start_idx:control_end_idx]
-                    for key, value in controls_soa.items()
-                }
-                pitch_bends_soa_bar = {
-                    key: value[pitch_bend_start_idx:pitch_bend_end_idx]
-                    for key, value in pitch_bends_soa.items()
-                }
-                # Check a second time in case it is the last bar
-                if len(notes_soa_bar["time"]) > 0:
-                    attribute_controls_bar = self._compute_on_bar(
-                        notes_soa_bar,
-                        controls_soa_bar,
-                        pitch_bends_soa_bar,
-                        time_division,
-                    )
-                    # Set time to events
-                    for event in attribute_controls_bar:
-                        event.time = ticks_bars[bar_idx]
-                    attribute_controls += attribute_controls_bar
-
-            # Break the loop early if the last note is reached
-            if note_end_idx is None:
-                break
-            # for next iteration
-            note_start_idx = note_end_idx
-            control_start_idx = control_end_idx
-            pitch_bend_start_idx = pitch_bend_end_idx
+            notes_soa_bar = _get_bar_content(notes_soa, bar_start, bar_end)
+            if len(notes_soa_bar["time"]) == 0:
+                continue
+            attribute_controls_bar = self._compute_on_bar(
+                notes_soa_bar,
+                _get_bar_content(controls_soa, bar_start, bar_end),
+                _get_bar_content(pitch_bends_soa, bar_start, bar_end),
+                time_division,
+            )
+            # Set time to events
+            for event in attribute_controls_bar:
+                event.time = ticks_bars[bar_idx]
+            attribute_controls += attribute_controls_bar
 
         return attribute_controls
 
