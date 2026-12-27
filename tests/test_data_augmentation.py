@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from symusic import Score
+from symusic import Note, Score, Track
 from tqdm import tqdm
 
 from miditok.data_augmentation import (
     augment_dataset,
+    augment_score,
+    augment_score_multiple_offsets,
 )
 
 from .utils_tests import HERE
@@ -97,3 +99,80 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                         f"{[1, 127, note_o.velocity + offsets[1]]}, got {note_a.pitch}"
                     )
                     raise ValueError(msg)
+
+
+def _create_score(*tracks: tuple[int, bool, list[int]]) -> Score:
+    """Create a score from tuples of program, is_drum and pitches."""
+    score = Score(480)
+    for program, is_drum, pitches in tracks:
+        track = Track("", program, is_drum)
+        for i, pitch in enumerate(pitches):
+            track.notes.append(Note(i * 480, 480, pitch, 80))
+        score.tracks.append(track)
+    return score
+
+
+@pytest.mark.parametrize(
+    ("duration_offset", "expected"), [(-0.5, 240), (-2, 15), (0.5, 720)]
+)
+def test_augment_score_duration_in_beats(duration_offset: float, expected: int) -> None:
+    score = augment_score(
+        _create_score((0, False, [60, 64])), duration_offset=duration_offset
+    )
+    assert [note.duration for note in score.tracks[0].notes] == [expected] * 2
+
+
+@pytest.mark.parametrize(
+    ("offsets", "expected"),
+    [
+        ({"pitch_offsets": [2]}, [(2, 0, 0)]),
+        ({"velocity_offsets": [5]}, [(0, 5, 0)]),
+        ({"duration_offsets": [1]}, [(0, 0, 480)]),
+        (
+            {"pitch_offsets": [2], "velocity_offsets": [5]},
+            [(2, 0, 0), (0, 5, 0), (2, 5, 0)],
+        ),
+        ({}, []),
+    ],
+)
+def test_augment_score_optional_offsets(
+    offsets: dict[str, list[int]], expected: list[tuple[int, int, int]]
+) -> None:
+    score = _create_score((0, False, [60, 64]))
+    augmented = augment_score_multiple_offsets(
+        score, **offsets, all_offset_combinations=True
+    )
+    assert [offsets_tuple for offsets_tuple, _ in augmented] == expected
+
+
+def test_augment_dataset_path_as_string(tmp_path: Path) -> None:
+    _create_score((0, False, [60, 64])).dump_midi(tmp_path / "file.mid")
+    augment_dataset(str(tmp_path), pitch_offsets=[2], parallel_workers_size=1)
+    assert (tmp_path / "file#p2.mid").is_file()
+
+
+@pytest.mark.parametrize(
+    ("tracks", "restrict_on_program_tessitura", "expected"),
+    [
+        # The flute (program 73) ranges from 60 to 96
+        ([(73, False, [62])], True, [-2, 12]),
+        ([(0, False, []), (73, False, [62])], True, [-2, 12]),
+        ([(0, False, []), (73, False, [62])], False, [-12, -2, 12]),
+        # No limit without any pitched note
+        ([(0, True, [36])], True, [-12, -2, 12, 80]),
+        ([(0, True, [36])], False, [-12, -2, 12, 80]),
+    ],
+)
+def test_augment_score_pitch_limits(
+    tracks: list[tuple[int, bool, list[int]]],
+    restrict_on_program_tessitura: bool,
+    expected: list[int],
+) -> None:
+    augmented = augment_score_multiple_offsets(
+        _create_score(*tracks),
+        pitch_offsets=[-12, -2, 12, 80],
+        velocity_offsets=[],
+        duration_offsets=[],
+        restrict_on_program_tessitura=restrict_on_program_tessitura,
+    )
+    assert [offsets_tuple[0] for offsets_tuple, _ in augmented] == expected
