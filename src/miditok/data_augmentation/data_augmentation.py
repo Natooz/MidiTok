@@ -85,8 +85,9 @@ def augment_dataset(
         + CPU_COUNT_ADDED_WORKERS))
     :return: None
     """
+    data_path = Path(data_path)
     if out_path is None:
-        out_path = Path(data_path)
+        out_path = data_path
     else:
         if isinstance(out_path, str):
             out_path = Path(out_path)
@@ -117,7 +118,7 @@ def augment_dataset(
             (num_augmentations_per_file, num_tracks_augmented_per_file) = (
                 _augment_dataset_inner(
                     file_path,
-                    data_path=Path(data_path),
+                    data_path=data_path,
                     pitch_offsets=pitch_offsets,
                     velocity_offsets=velocity_offsets,
                     duration_offsets=duration_offsets,
@@ -135,7 +136,7 @@ def augment_dataset(
     else:
         fn = partial(
             _augment_dataset_inner,
-            data_path=Path(data_path),
+            data_path=data_path,
             pitch_offsets=pitch_offsets,
             velocity_offsets=velocity_offsets,
             duration_offsets=duration_offsets,
@@ -258,34 +259,23 @@ def _filter_offset_tuples_to_score(
         values after augmentation. Otherwise, the ``(0, 127)`` range will be used.
     :return: the filtered offsets of pitch.
     """
-    # Get min and max pitches in the Score (except drum tracks)
-    all_pitches = [
-        track.notes.numpy()["pitch"]
-        for track in score.tracks
-        if not track.is_drum and len(track.notes) > 0
-    ]
-    min_pitches = [np.min(pitches) for pitches in all_pitches]
-    max_pitches = [np.max(pitches) for pitches in all_pitches]
-
-    # Determine the minimum and maximum possible pitch offsets
-    if restrict_on_program_tessitura:
-        min_possible_pitch_offset, max_possible_pitch_offset = -127, 127
-        for min_pitch, max_pitch, track in zip(
-            min_pitches,
-            max_pitches,
-            [t for t in score.tracks if not t.is_drum],
-            strict=False,
-        ):
-            pitch_range = MIDI_INSTRUMENTS[track.program]["pitch_range"]
-            min_possible_pitch_offset = max(
-                min_possible_pitch_offset, pitch_range.start - min_pitch
-            )
-            max_possible_pitch_offset = min(
-                max_possible_pitch_offset, pitch_range.stop - 1 - max_pitch
-            )
-    else:
-        min_possible_pitch_offset = -min(min_pitches)
-        max_possible_pitch_offset = 127 - max(max_pitches)
+    # Determine the minimum and maximum possible pitch offsets (except drum tracks)
+    min_possible_pitch_offset, max_possible_pitch_offset = -127, 127
+    for track in score.tracks:
+        if track.is_drum or len(track.notes) == 0:
+            continue
+        pitches = track.notes.numpy()["pitch"]
+        pitch_range = (
+            MIDI_INSTRUMENTS[track.program]["pitch_range"]
+            if restrict_on_program_tessitura
+            else range(128)
+        )
+        min_possible_pitch_offset = max(
+            min_possible_pitch_offset, pitch_range.start - int(np.min(pitches))
+        )
+        max_possible_pitch_offset = min(
+            max_possible_pitch_offset, pitch_range.stop - 1 - int(np.max(pitches))
+        )
 
     return [
         pitch_offset
@@ -321,6 +311,10 @@ def _create_offsets_tuples(
         (default: ``True``)
     :return:
     """
+    pitch_offsets = pitch_offsets or []
+    velocity_offsets = velocity_offsets or []
+    duration_offsets = duration_offsets or []
+
     # Remove pitch offsets that would cause errors or are out of tessitura
     pitch_offsets = _filter_offset_tuples_to_score(
         pitch_offsets, score, restrict_on_program_tessitura
@@ -335,8 +329,6 @@ def _create_offsets_tuples(
         for idx, offsets_type in enumerate(
             (pitch_offsets, velocity_offsets, duration_offsets)
         ):
-            if offsets_type is None:
-                continue
             for offset_val in offsets_type:
                 for offset_idx in range(len(offsets)):
                     if offsets[offset_idx][idx] != offset_val:
@@ -409,7 +401,7 @@ def augment_score(
 
     if duration_offset != 0:
         if not duration_in_ticks:
-            duration_offset = max(round(duration_offset * score.ticks_per_quarter), 1)
+            duration_offset = round(duration_offset * score.ticks_per_quarter)
             min_duration = max(round(min_duration * score.ticks_per_quarter), 1)
         # If in ticks but the offset is a float, we round it to the closest integer.
         elif isinstance(duration_offset, float):
