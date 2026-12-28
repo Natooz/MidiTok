@@ -232,10 +232,10 @@ python -m pytest tests/native
 ### Shared test matrix
 
 - [x] Each OS and Python pair in the [CI matrix](.github/workflows/test.yml)
-  has independent [build and test jobs](.github/workflows/build-and-test.yml).
-  The test job installs the MidiTok, Symusic and Symusic ABC wheels from its
-  build artifact. Both suites use that installation. Failed tests can be rerun
-  without rebuilding the wheels.
+  [builds once](.github/workflows/build-and-test.yml), then runs lint and tests
+  in parallel. Both jobs install the same MidiTok, Symusic and Symusic ABC wheels.
+  The lint job runs Ruff once per workflow and checks each wheel's generated
+  stub with ty. Either job can be rerun without rebuilding the wheels.
 - [x] Compare the 3.x and 4.x collections with `--collect-only -q`. Both have
   6,735 matching test IDs. The original 6,721 cases gained one REMI reference
   test, nine cases when the key-signature test was split by tokenizer and

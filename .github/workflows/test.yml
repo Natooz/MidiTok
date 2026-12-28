@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  # Test Python package.
+  # Build each wheel once, then lint and test it in parallel.
   wheels:
     name: ${{ matrix.os }} (Python ${{ matrix.python-version }})
     strategy:
@@ -19,6 +19,8 @@ jobs:
     with:
       os: ${{ matrix.os }}
       python-version: ${{ matrix.python-version }}
+      # Ruff checks the same source files on every platform.
+      run-ruff: ${{ strategy.job-index == 0 }}
 
   # Test the minimal C++ build on each OS. On Linux we also test the full
   # build with BPE, Unigram, WordPiece and ABC conversion.
