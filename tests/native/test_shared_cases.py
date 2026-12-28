@@ -58,6 +58,10 @@ def test_shared_case(name: str, tmp_path: Path) -> None:
 
     saved = tmp_path / "tokenizer.json"
     tokenizer.save(saved)
+    if "model" in case:
+        # The fixtures contain the previous Hugging Face format. Only its embedded
+        # spec changes on save, and the same learned IDs must still work below.
+        assert json.loads(saved.read_bytes())["model"]["version"] == "2.0"
     for current in (tokenizer, tokenizer_type(params=saved)):
         vocabs = current.vocab if current.is_multi_voc else [current.vocab]
         assert_matches([list(v) for v in vocabs], expected["vocab"], "vocab")

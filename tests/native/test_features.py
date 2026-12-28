@@ -413,6 +413,25 @@ def test_model(
     )
 
 
+@pytest.mark.parametrize("model", ["BPE", "Unigram", "WordPiece"])
+def test_extend_trained_vocabulary(model: str, tmp_path: Path) -> None:
+    """Rebuilding an immutable model must preserve its learned IDs and new symbols."""
+    tokenizer = REMI()
+    ids = [5, 6, 105, 235] * 4
+    tokenizer.train(len(tokenizer) + 16, model, iterator=[ids] * 3)
+    base = TokSequence(ids=ids.copy())
+    tokenizer.encode_token_ids(base)
+    learned_size = len(tokenizer)
+    extra = tokenizer.add_to_vocab("Phrase_Start")
+    tokenizer.save(tmp_path)
+    for current in (tokenizer, REMI(params=tmp_path)):
+        sequence = TokSequence(ids=[*ids, extra, *ids])
+        current.encode_token_ids(sequence)
+        assert sequence.ids == [*base.ids, learned_size, *base.ids]
+        current.decode_token_ids(sequence)
+        assert sequence.ids == [*ids, extra, *ids]
+
+
 def test_wordpiece_limit(tmp_path: Path) -> None:
     tokenizer = REMI(TokenizerConfig(encode_ids_split="no", use_programs=True))
     path = Path(__file__).parents[1] / "MIDIs_one_track" / "POP909_008.mid"
@@ -599,7 +618,7 @@ def test_training_stream_limits() -> None:
 
 
 def test_unigram_options(tmp_path: Path) -> None:
-    """Constrain Unigram pieces and preserve the reserved unknown ID on reload."""
+    """Preserve Unigram piece scores and the reserved unknown ID on reload."""
     import json
 
     tokenizer = REMI()
@@ -616,11 +635,11 @@ def test_unigram_options(tmp_path: Path) -> None:
     assert max(map(len, tokenizer.vocab_model)) <= 3
     path = tmp_path / "model.json"
     tokenizer.save(path)
-    assert (
-        json.loads(path.read_bytes())["model"]["model"]["unk_id"]
-        == tokenizer.pad_token_id
-    )
+    model = json.loads(path.read_bytes())["model"]["model"]
+    assert model["unk_id"] == tokenizer.pad_token_id
     loaded = REMI(params=path)
+    loaded.save(path)
+    assert json.loads(path.read_bytes())["model"]["model"] == model
     seq = TokSequence(ids=[*ids])
     loaded.encode_token_ids(seq)
     loaded.decode_token_ids(seq)

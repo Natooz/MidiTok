@@ -1,17 +1,11 @@
 //! Private C ABI for the optional Hugging Face model. Each base ID maps to one Unicode scalar.
 use ahash::AHashMap;
 use compact_str::CompactString;
+use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use tokenizers::{
-    models::{
-        bpe::{BpeTrainer, BPE},
-        unigram::{Unigram, UnigramTrainer},
-        wordpiece::WordPiece,
-        ModelWrapper,
-    },
-    AddedToken, Tokenizer,
-};
+use tk_train::{BpeTrainer, UnigramTrainer};
+use tokenizers::{models::unigram::Unigram, vocab::AddedToken, EncodeOptions, Tokenizer};
 
 fn symbol(id: u32) -> Result<char, String> {
     char::from_u32(id.checked_add(33).ok_or("ID overflow")?)
@@ -75,7 +69,15 @@ pub unsafe extern "C" fn mt_counts_add(
     })
 }
 
-/// Train directly from word frequencies, bypassing a second corpus-wide counting pass.
+/// Describe an isolated MIDI symbol in Hugging Face's added vocabulary.
+fn added_token(id: usize, content: &str, special: bool) -> Value {
+    json!({
+        "id": id, "content": content, "special": special, "normalized": !special,
+        "single_word": false, "lstrip": false, "rstrip": false, "control": false,
+    })
+}
+
+/// Train from the accumulated frequencies and return the spec for the immutable 1.x engine.
 fn train(
     name: &str,
     size: usize,
@@ -83,7 +85,7 @@ fn train(
     special: u32,
     opts: &Options,
     counts: Counts,
-) -> tokenizers::Result<Tokenizer> {
+) -> tokenizers::Result<Value> {
     if counts.is_empty() {
         return Err("No training tokens".into());
     }
@@ -93,12 +95,17 @@ fn train(
     let reserved = (0..special)
         .map(|id| Ok(AddedToken::from(symbol(id)?.to_string(), true)))
         .collect::<Result<Vec<_>, String>>()?;
-    let mut tokenizer = if name == "Unigram" {
+    let added = reserved
+        .iter()
+        .enumerate()
+        .map(|(id, token)| added_token(id, &token.content, true))
+        .collect::<Vec<_>>();
+    let model = if name == "Unigram" {
         let trainer = UnigramTrainer::builder()
             .vocab_size(size.try_into()?)
             .show_progress(false)
             .initial_alphabet(alphabet.into_iter().collect())
-            .special_tokens(reserved.clone())
+            .special_tokens(reserved)
             .max_piece_length(opts.max_piece_length)
             .n_sub_iterations(opts.n_sub_iterations)
             .shrinking_factor(opts.shrinking_factor)
@@ -114,7 +121,10 @@ fn train(
             .collect::<tokenizers::Result<Vec<_>>>()?;
         let mut model = Unigram::default();
         trainer.do_train(sentences, &mut model)?;
-        Tokenizer::new(model)
+        json!({
+            "type": name, "vocab": model.vocab(), "unk_id": model.unk_id(),
+            "byte_fallback": false,
+        })
     } else {
         // HF's WordPiece trainer also trains BPE and transfers its vocabulary.
         let mut builder = BpeTrainer::builder()
@@ -127,7 +137,7 @@ fn train(
             })
             .show_progress(false)
             .initial_alphabet(alphabet)
-            .special_tokens(reserved.clone())
+            .special_tokens(reserved)
             .limit_alphabet(opts.limit_alphabet)
             .max_token_length(Some(opts.max_token_length));
         if name == "WordPiece" || !opts.continuing_subword_prefix.is_empty() {
@@ -136,19 +146,23 @@ fn train(
         if !opts.end_of_word_suffix.is_empty() {
             builder = builder.end_of_word_suffix(opts.end_of_word_suffix.clone());
         }
-        let mut bpe = BPE::default();
-        builder.build().do_train(&counts, &mut bpe)?;
+        let (vocab, merges, _) = builder.build().do_train(&counts)?;
         if name == "WordPiece" {
-            let mut model = WordPiece::from_bpe(&bpe);
-            model.unk_token = symbol(opts.unk_token)?.to_string();
-            model.max_input_chars_per_word = opts.max_input_chars_per_word;
-            Tokenizer::new(model)
+            json!({
+                "type": name, "vocab": vocab, "unk_token": symbol(opts.unk_token)?,
+                "max_input_chars_per_word": opts.max_input_chars_per_word,
+                "continuing_subword_prefix": opts.continuing_subword_prefix,
+                "end_of_word_suffix": opts.end_of_word_suffix,
+            })
         } else {
-            Tokenizer::new(bpe)
+            json!({
+                "type": name, "vocab": vocab, "merges": merges, "byte_level": false,
+                "continuing_subword_prefix": opts.continuing_subword_prefix,
+                "end_of_word_suffix": opts.end_of_word_suffix,
+            })
         }
     };
-    tokenizer.add_special_tokens(&reserved);
-    Ok(tokenizer)
+    Ok(json!({"version": "2.0", "model": model, "added_tokens": added}))
 }
 
 // Never unwind past the C ABI. A null result denotes success.
@@ -168,6 +182,7 @@ pub struct Engine {
     special: u32,
     prefix: String,
     suffix: String,
+    wordpiece_limit: Option<usize>,
 }
 
 /// Strip model decorations before mapping learned pieces back to MIDI symbols.
@@ -197,59 +212,22 @@ pub unsafe extern "C" fn mt_model_open(
 ) -> *mut c_char {
     boundary(|| {
         let text = CStr::from_ptr(name).to_str()?;
-        let (mut tokenizer, wordpiece_suffix) = if size == 0 {
-            let mut data: serde_json::Value = serde_json::from_str(text)?;
-            let suffix = if data["model"]["type"] == "WordPiece" {
-                data["model"]["end_of_word_suffix"]
-                    .take()
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                String::new()
-            };
-            (Tokenizer::from_bytes(serde_json::to_vec(&data)?)?, suffix)
+        let mut saved = if size == 0 {
+            let mut data: Value = serde_json::from_str(text)?;
+            // Upgrade the embedded Hugging Face 1.0 spec in existing MidiTok 4 files.
+            tokenizers::canonicalize_value(&mut data)?;
+            data
         } else {
             let opts: Options = serde_json::from_slice(CStr::from_ptr(options).to_bytes())?;
-            let tokenizer = train(
+            train(
                 text,
                 size,
                 base,
                 special,
                 &opts,
                 std::mem::take(&mut *counts),
-            )?;
-            (
-                tokenizer,
-                if text == "WordPiece" {
-                    opts.end_of_word_suffix
-                } else {
-                    String::new()
-                },
-            )
+            )?
         };
-        // Preserve singleton IDs for excluded alphabet symbols and later additions.
-        let mut additions = Vec::new();
-        for id in 0..base {
-            let piece = symbol(id)?.to_string();
-            if tokenizer.token_to_id(&piece).is_none() {
-                additions.push(AddedToken::from(piece, false));
-            }
-        }
-        tokenizer.add_tokens(&additions);
-        let mut saved = serde_json::to_value(&tokenizer)?;
-        // The serialized limit counts MIDI symbols. Only the runtime WordPiece
-        // engine sees the suffix as additional input characters.
-        if let ModelWrapper::WordPiece(wp) = tokenizer.get_model() {
-            if !wordpiece_suffix.is_empty() {
-                let mut runtime = wp.clone();
-                runtime.max_input_chars_per_word = wp
-                    .max_input_chars_per_word
-                    .saturating_add(wordpiece_suffix.chars().count());
-                tokenizer.with_model(runtime);
-                saved["model"]["end_of_word_suffix"] = wordpiece_suffix.into();
-            }
-        }
         let prefix = saved["model"]["continuing_subword_prefix"]
             .as_str()
             .unwrap_or("")
@@ -258,6 +236,37 @@ pub unsafe extern "C" fn mt_model_open(
             .as_str()
             .unwrap_or("")
             .to_string();
+        // Only the runtime WordPiece engine counts the suffix toward the input limit.
+        let wordpiece_limit = if saved["model"]["type"] == "WordPiece" {
+            let limit = saved["model"]["max_input_chars_per_word"]
+                .as_u64()
+                .ok_or("Missing WordPiece input limit")? as usize;
+            saved["model"]["max_input_chars_per_word"] =
+                limit.saturating_add(suffix.chars().count()).into();
+            Some(limit)
+        } else {
+            None
+        };
+        let mut tokenizer = tokenizers::from_json(&saved.to_string())?;
+        // A limited alphabet or a later vocabulary extension can leave singletons
+        // outside the trained model. Recompile only if the added vocabulary changes.
+        let mut next = tokenizer.get_vocab_size(true);
+        for id in 0..base {
+            let piece = symbol(id)?.to_string();
+            if tokenizer.token_to_id(&piece).is_none() {
+                saved["added_tokens"]
+                    .as_array_mut()
+                    .ok_or("Missing added tokens")?
+                    .push(added_token(next, &piece, false));
+                next += 1;
+            }
+        }
+        if next != tokenizer.get_vocab_size(true) {
+            tokenizer = tokenizers::from_json(&saved.to_string())?;
+        }
+        if let Some(limit) = wordpiece_limit {
+            saved["model"]["max_input_chars_per_word"] = limit.into();
+        }
         let mut expansions = Vec::new();
         for id in 0..tokenizer.get_vocab_size(true) {
             let piece = tokenizer
@@ -284,6 +293,7 @@ pub unsafe extern "C" fn mt_model_open(
             special,
             prefix,
             suffix,
+            wordpiece_limit,
         }));
         Ok(())
     })
@@ -305,6 +315,10 @@ pub unsafe extern "C" fn mt_model_encode(
     boundary(|| {
         let engine = &*model;
         let mut count = 0;
+        let mut text = String::new();
+        let mut decoded = String::new();
+        let mut encoded = Vec::new();
+        let options = EncodeOptions::no_specials();
         let mut input = std::slice::from_raw_parts(ids, len);
         while let Some(&first) = input.first() {
             if first == u32::MAX || first < engine.special {
@@ -321,43 +335,50 @@ pub unsafe extern "C" fn mt_model_encode(
                 .unwrap_or(input.len());
             let (word, rest) = input.split_at(n);
             input = rest;
-            let mut text = word
-                .iter()
-                .copied()
-                .map(symbol)
-                .collect::<Result<String, _>>()?;
-            let mut over_limit = false;
-            if let ModelWrapper::WordPiece(wp) = engine.tokenizer.get_model() {
-                over_limit = n + engine.suffix.chars().count() > wp.max_input_chars_per_word;
+            // Reuse the buffers across bars or beats in the same stream.
+            text.clear();
+            for &id in word {
+                text.push(symbol(id)?);
+            }
+            let word_bytes = text.len();
+            if engine.wordpiece_limit.is_some() {
                 text.push_str(&engine.suffix);
             }
-            let encoding = engine.tokenizer.encode(text, false)?;
+            encoded.clear();
+            engine
+                .tokenizer
+                .encode_into(&text, &options, &mut encoded)?;
             // Decorated BPE can drop previously unseen positional variants.
             // Fall back to the base symbols instead of silently dropping notes.
-            if !over_limit
+            if engine.wordpiece_limit.is_none_or(|limit| n <= limit)
                 && (!engine.prefix.is_empty() || !engine.suffix.is_empty())
-                && !encoding
-                    .get_tokens()
-                    .iter()
-                    .flat_map(|piece| undecorate(piece, &engine.prefix, &engine.suffix).chars())
-                    .map(|ch| ch as u32 - 33)
-                    .eq(word.iter().copied())
             {
-                for &id in word {
-                    *out.add(count) = engine
+                decoded.clear();
+                for token in &encoded {
+                    let piece = engine
                         .tokenizer
-                        .token_to_id(&symbol(id)?.to_string())
-                        .ok_or("Missing base symbol")?;
-                    count += 1;
+                        .id_to_token(token.id())
+                        .ok_or("Invalid learned ID")?;
+                    decoded.push_str(undecorate(&piece, &engine.prefix, &engine.suffix));
                 }
-                continue;
+                if decoded != text[..word_bytes] {
+                    encoded.clear();
+                    for &id in word {
+                        let singleton = engine
+                            .tokenizer
+                            .token_to_id(&symbol(id)?.to_string())
+                            .ok_or("Missing base symbol")?;
+                        encoded.push(singleton.into());
+                    }
+                }
             }
-            let result = encoding.get_ids();
-            if result.len() > n {
+            if encoded.len() > n {
                 return Err("Unexpected learned sequence length".into());
             }
-            std::ptr::copy_nonoverlapping(result.as_ptr(), out.add(count), result.len());
-            count += result.len();
+            for token in &encoded {
+                *out.add(count) = token.id();
+                count += 1;
+            }
         }
         *written = count;
         Ok(())

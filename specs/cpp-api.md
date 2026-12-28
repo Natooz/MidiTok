@@ -397,6 +397,11 @@ Test with a trained model where both IDs are also valid base IDs.
 ## Model training
 
 Enable `MIDITOK_WITH_MODELS` to train a tokenizer with a flat vocabulary.
+The native bridge passes word counts to Hugging Face's `tk-train` and
+compiles the resulting model with `tokenizers` 1.x. New MidiTok 4 files
+embed the Hugging Face 2.0 specification. Loading a MidiTok 4 file with an
+embedded 1.0 specification upgrades it in memory and preserves learned IDs.
+
 Pass a vector of file paths, a vector of base sequences, or a synchronous
 source. A source may reuse a sequence as soon as the sink returns.
 

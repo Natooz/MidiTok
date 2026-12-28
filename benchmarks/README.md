@@ -206,7 +206,8 @@ base IDs in both versions for both input formats.
 From the repository root on macOS or Linux, initialize submodules and install
 the [wheel build prerequisites](../PORTING.md#python-wheel). Use clean
 environments to avoid loading optional dependencies during RSS measurements.
-The recorded dataset and training runs predate automatic Release LTO.
+The recorded dataset and training runs used Tokenizers 0.22.2 and predate
+automatic Release LTO. Current builds use Tokenizers 1.x and `tk-train`.
 Omit the `OFF` flag on `uv build` to benchmark current MidiTok defaults.
 
 ```sh

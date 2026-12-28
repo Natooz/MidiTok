@@ -40,8 +40,10 @@ Basic and learned tokens
 
 The configuration defines a base vocabulary of labels, such as
 ``Pitch_58`` and ``Position_4``. Each has a base ID and a corresponding
-Unicode symbol. The Rust Tokenizers engine learns pieces from sequences
-of these symbols.
+Unicode symbol. MidiTok trains BPE, Unigram and WordPiece on sequences of
+these symbols with Hugging Face's ``tk-train`` crate. It uses Tokenizers 1.x
+for inference. The Python wheel includes both Rust libraries, so you can
+call ``train()`` without installing the Python ``tokenizers`` package.
 
 Use ``vocab`` to look up base IDs and ``vocab_model`` for learned IDs.
 Call ``decode_token_ids(sequence)`` to expand learned IDs in place before

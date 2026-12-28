@@ -48,6 +48,9 @@ extensions = [
     "sphinx.ext.autosectionlabel",
 ]
 
+# Release each doctest group's native scores and tokenizers before Python shuts down.
+doctest_global_cleanup = "globals().clear()"
+
 templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 

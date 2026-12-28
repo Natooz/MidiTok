@@ -292,6 +292,25 @@ int main(int argc, char** argv) {
     if (base.encode_ids(triad).at(0).ids.at(0) != base.token_to_id("Phrase_Start"))
         throw std::runtime_error("Time event override");
 
+    // Both base and learned IDs must survive saving the tokenizer and the stream.
+    const auto check_artifacts = [&](bool trained) {
+        const auto streams = defaults.encode_ids(argv[1]);
+        defaults.save("remi.json");
+        defaults.save_tokens(streams, "tokens.json");
+        const auto loaded = miditok::REMI::load("remi.json");
+        auto restored = loaded.load_tokens("tokens.json");
+        if (restored.at(0).are_ids_encoded != trained ||
+            loaded.encode_ids(argv[1]).at(0).ids != restored.at(0).ids ||
+            loaded.decode(restored).note_count() != 1661)
+            throw std::runtime_error("REMI artifacts");
+        if (trained && restored.at(0).ids.size() >= real.at(0).ids.size())
+            throw std::runtime_error("Learned sequence");
+        loaded.decode_token_ids(restored.at(0));
+        if (restored.at(0).ids != real.at(0).ids)
+            throw std::runtime_error("Model expansion");
+    };
+    check_artifacts(false);
+
 #ifdef TEST_MODELS
     // The source can reuse its storage immediately after each call to the sink.
     miditok::REMI streamed(tokenizer.config());
@@ -312,22 +331,10 @@ int main(int argc, char** argv) {
     if (compressed.ids != expected.ids)
         throw std::runtime_error("Streaming model expansion");
 
-    defaults.train(defaults.vocab().size() + 64, "BPE",
-                   std::vector<std::filesystem::path>{argv[1]});
-#endif
-    const auto streams = defaults.encode_ids(argv[1]);
-    defaults.save("remi.json");
-    defaults.save_tokens(streams, "tokens.json");
-    const auto loaded = miditok::REMI::load("remi.json");
-    auto restored = loaded.load_tokens("tokens.json");
-    if (loaded.encode_ids(argv[1]).at(0).ids != restored.at(0).ids ||
-        loaded.decode(restored).note_count() != 1661)
-        throw std::runtime_error("REMI artifacts");
-#ifdef TEST_MODELS
-    if (!restored.at(0).are_ids_encoded || restored.at(0).ids.size() >= real.at(0).ids.size())
-        throw std::runtime_error("Learned sequence");
-    loaded.decode_token_ids(restored.at(0));
-    if (restored.at(0).ids != real.at(0).ids)
-        throw std::runtime_error("Model expansion");
+    for (const auto* model : {"BPE", "Unigram", "WordPiece"}) {
+        defaults.train(defaults.vocab().size() + 64, model,
+                       std::vector<std::filesystem::path>{argv[1]});
+        check_artifacts(true);
+    }
 #endif
 }

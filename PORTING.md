@@ -51,9 +51,11 @@ project controls its own settings. For development or to reuse a static
 archive with a different toolchain, pass `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF`
 to CMake or `-Ccmake.define.CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF` to the wheel build.
 
-Add `-DMIDITOK_WITH_MODELS=ON` to enable BPE, Unigram and WordPiece with
-Hugging Face Tokenizers. This build requires a stable Rust toolchain and
-Cargo. The installed CMake target links the model library automatically.
+Add `-DMIDITOK_WITH_MODELS=ON` to enable BPE, Unigram and WordPiece.
+Cargo builds Hugging Face's [`tk-train`](https://docs.rs/tk-train/) for
+training and [`tokenizers` 1.x](https://docs.rs/tokenizers/) for inference
+using the versions in [Cargo.lock](model/Cargo.lock). This requires a stable
+Rust toolchain. The installed CMake target links the model library automatically.
 
 ```sh
 cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
@@ -335,6 +337,8 @@ on the same in-memory score to isolate changes in file parsing.
 - [x] Add optional Hugging Face Tokenizers support behind a private C ABI.
   Cover BPE, Unigram and WordPiece training, retraining and inference from
   files and the Python training iterator. The 3.x tests skip unsplit WordPiece.
+- [x] Move inference to Tokenizers 1.x and keep native training with `tk-train`.
+  Check existing MidiTok 4 model files and vocabulary additions after training.
 - [x] Check fixed BPE, Unigram and WordPiece models against both public APIs.
 - [x] Test [trainer options](specs/cpp-api.md#model-training) for BPE,
   Unigram and WordPiece, including saved models and retraining.
