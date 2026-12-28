@@ -40,7 +40,7 @@ dependencies = [
     "numpy>=1.19",
     "symusic>=0.5.0,<0.7",
     "tqdm",
-    "tokenizers>=0.13.0",
+    "tokenizers>=0.13.0,<1.0",
     "huggingface_hub>=0.16.4",
 ]
 
