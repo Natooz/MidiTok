@@ -1,0 +1,105 @@
+name: Build and test
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      python-version:
+        required: true
+        type: string
+      run-ruff:
+        required: true
+        type: boolean
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  WHEEL_ARTIFACT: wheels-${{ inputs.os }}-py${{ inputs.python-version }}
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Doxygen
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y doxygen ;;
+            macOS) brew install doxygen ;;
+            Windows) choco install doxygen.install -y
+              echo 'C:\Program Files\doxygen\bin' >> "$GITHUB_PATH" ;;
+          esac
+
+      - name: Build MidiTok and Symusic wheels
+        run: |
+          python -m pip install build
+          python -m pip wheel --no-deps --wheel-dir dist ./3rdparty/symusic ./3rdparty/symusic/packages/symusic-abc
+          # Build the wheel from the sdist without downloading missing C++ sources.
+          python -m build -Ccmake.define.FETCHCONTENT_FULLY_DISCONNECTED=ON
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.WHEEL_ARTIFACT }}
+          path: dist/*.whl
+          if-no-files-found: error
+          overwrite: true
+
+  # Both jobs install the same wheels on fresh runners.
+  checks:
+    name: ${{ matrix.check }}
+    needs: build
+    runs-on: ${{ inputs.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, test]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.WHEEL_ARTIFACT }}
+          path: dist
+
+      - name: Install built wheels and test dependencies
+        run: |
+          miditok=(dist/miditok-*.whl)
+          python -m pip install dist/symusic-*.whl dist/symusic_abc-*.whl "${miditok[0]}[tests]"
+          python -c "import miditok._core as core; print(core.__file__)"
+
+      - name: Check lint and formatting with Ruff
+        if: matrix.check == 'lint' && inputs.run-ruff
+        env:
+          RUFF_OUTPUT_FORMAT: github
+        run: |
+          python -m pip install ruff
+          ruff check
+          ruff format --check
+      # The build generates _core.pyi, so we copy it from the wheel for ty.
+      - name: Type-check with ty
+        if: matrix.check == 'lint'
+        run: |
+          python -m pip install ty
+          python -c "import miditok, pathlib, shutil; shutil.copy(pathlib.Path(miditok.__file__).with_name('_core.pyi'), 'bindings/python/miditok')"
+          ty check --python "$(python -c 'import sys; print(sys.executable)')" --python-version "${{ inputs.python-version }}"
+
+      - name: Test native Python APIs
+        if: matrix.check == 'test'
+        run: python -m pytest tests/native
+      - name: Run regression tests against the installed wheel
+        if: matrix.check == 'test'
+        run: python -m pytest tests --ignore=tests/native -q -rfEs

@@ -35,6 +35,24 @@ We use GitHub issues to track public bugs. Report a bug by [opening a new issue]
 
 ## Development
 
+### Native dependencies
+
+For MidiTok 4, clone with `git clone --recurse-submodules`. In an existing
+checkout, run this from the repository root after pulling changes to the pins.
+
+```sh
+git submodule update --init --recursive
+```
+
+Git pins Symusic and nlohmann/json under `3rdparty/`. The recursive update
+also checks out Symusic's dependencies. Follow the [build and test
+instructions](PORTING.md#build-and-test-the-alpha) for C++ or Python.
+
+When upgrading a dependency, check out the desired revision in its submodule
+and stage the updated submodule path. Keep the CMake download fallback in sync.
+Build the source distribution from a recursive checkout and verify it includes
+the native sources needed to build a wheel.
+
 ### Tests
 
 We use `pytest`/`pytest-xdist` for testing and `pytest-cov` for measuring coverage. Running all the tests can take between 10 to 30min depending on your hardware. You don't need to run all of them, but try to run those affected by your changes.

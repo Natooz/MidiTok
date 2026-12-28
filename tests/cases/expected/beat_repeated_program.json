@@ -1,0 +1,72 @@
+{
+  "vocab": [
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Bar_None", "Beat_None", "Rest_None",
+      "Pitch_0", "Pitch_1", "Pitch_2", "Pitch_3", "Pitch_4", "Pitch_5", "Pitch_6", "Pitch_7",
+      "Pitch_8", "Pitch_9", "Pitch_10", "Pitch_11", "Pitch_12", "Pitch_13", "Pitch_14",
+      "Pitch_15", "Pitch_16", "Pitch_17", "Pitch_18", "Pitch_19", "Pitch_20", "Pitch_21",
+      "Pitch_22", "Pitch_23", "Pitch_24", "Pitch_25", "Pitch_26", "Pitch_27", "Pitch_28",
+      "Pitch_29", "Pitch_30", "Pitch_31", "Pitch_32", "Pitch_33", "Pitch_34", "Pitch_35",
+      "Pitch_36", "Pitch_37", "Pitch_38", "Pitch_39", "Pitch_40", "Pitch_41", "Pitch_42",
+      "Pitch_43", "Pitch_44", "Pitch_45", "Pitch_46", "Pitch_47", "Pitch_48", "Pitch_49",
+      "Pitch_50", "Pitch_51", "Pitch_52", "Pitch_53", "Pitch_54", "Pitch_55", "Pitch_56",
+      "Pitch_57", "Pitch_58", "Pitch_59", "Pitch_60", "Pitch_61", "Pitch_62", "Pitch_63",
+      "Pitch_64", "Pitch_65", "Pitch_66", "Pitch_67", "Pitch_68", "Pitch_69", "Pitch_70",
+      "Pitch_71", "Pitch_72", "Pitch_73", "Pitch_74", "Pitch_75", "Pitch_76", "Pitch_77",
+      "Pitch_78", "Pitch_79", "Pitch_80", "Pitch_81", "Pitch_82", "Pitch_83", "Pitch_84",
+      "Pitch_85", "Pitch_86", "Pitch_87", "Pitch_88", "Pitch_89", "Pitch_90", "Pitch_91",
+      "Pitch_92", "Pitch_93", "Pitch_94", "Pitch_95", "Pitch_96", "Pitch_97", "Pitch_98",
+      "Pitch_99", "Pitch_100", "Pitch_101", "Pitch_102", "Pitch_103", "Pitch_104", "Pitch_105",
+      "Pitch_106", "Pitch_107", "Pitch_108", "Pitch_109", "Pitch_110", "Pitch_111", "Pitch_112",
+      "Pitch_113", "Pitch_114", "Pitch_115", "Pitch_116", "Pitch_117", "Pitch_118", "Pitch_119",
+      "Pitch_120", "Pitch_121", "Pitch_122", "Pitch_123", "Pitch_124", "Pitch_125", "Pitch_126",
+      "Pitch_127", "Pattern_0", "Pattern_1", "Pattern_2", "Pattern_3", "Pattern_4", "Pattern_5",
+      "Pattern_6", "Pattern_7", "Pattern_8", "Pattern_9", "Pattern_10", "Pattern_11",
+      "Pattern_12", "Pattern_13", "Pattern_14", "Pattern_15", "Pattern_16", "Pattern_17",
+      "Pattern_18", "Pattern_19", "Pattern_20", "Pattern_21", "Pattern_22", "Pattern_23",
+      "Pattern_24", "Pattern_25", "Pattern_26", "Pattern_27", "Pattern_28", "Pattern_29",
+      "Pattern_30", "Pattern_31", "Pattern_32", "Pattern_33", "Pattern_34", "Pattern_35",
+      "Pattern_36", "Pattern_37", "Pattern_38", "Pattern_39", "Pattern_40", "Pattern_41",
+      "Pattern_42", "Pattern_43", "Pattern_44", "Pattern_45", "Pattern_46", "Pattern_47",
+      "Pattern_48", "Pattern_49", "Pattern_50", "Pattern_51", "Pattern_52", "Pattern_53",
+      "Pattern_54", "Pattern_55", "Pattern_56", "Pattern_57", "Pattern_58", "Pattern_59",
+      "Pattern_60", "Pattern_61", "Pattern_62", "Pattern_63", "Pattern_64", "Pattern_65",
+      "Pattern_66", "Pattern_67", "Pattern_68", "Pattern_69", "Pattern_70", "Pattern_71",
+      "Pattern_72", "Pattern_73", "Pattern_74", "Pattern_75", "Pattern_76", "Pattern_77",
+      "Pattern_78", "Pattern_79", "Pattern_80", "Velocity_63", "Velocity_127", "Program_0",
+      "TimeSig_3/8", "TimeSig_12/8", "TimeSig_6/8", "TimeSig_5/4", "TimeSig_6/4", "TimeSig_3/4",
+      "TimeSig_2/4", "TimeSig_1/4", "TimeSig_4/4"
+    ]
+  ],
+  "ids": [
+    [
+      4, 227, 5, 218, 67, 188, 216, 218, 6, 5, 218, 6, 218, 74, 180, 217, 5, 218, 6, 218, 6, 5,
+      218, 69, 136, 217, 218, 6, 4, 221, 5, 218, 69, 207, 217, 218, 6, 5, 218, 6, 218, 72, 188,
+      216
+    ]
+  ],
+  "decoded": {
+    "tpq": 8,
+    "tempos": [[0, 500000]],
+    "meters": [[0, 4, 4], [32, 6, 8]],
+    "keys": [],
+    "tracks": [
+      {
+        "name": "Acoustic Grand Piano",
+        "program": 0,
+        "is_drum": false,
+        "notes": [[0, 8, 60, 63], [30, 4, 62, 127]],
+        "controls": [],
+        "bends": []
+      },
+      {
+        "name": "Acoustic Grand Piano",
+        "program": 0,
+        "is_drum": false,
+        "notes": [[8, 4, 67, 127], [36, 4, 65, 63]],
+        "controls": [],
+        "bends": []
+      }
+    ]
+  }
+}

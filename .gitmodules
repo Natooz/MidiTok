@@ -1,0 +1,6 @@
+[submodule "3rdparty/symusic"]
+	path = 3rdparty/symusic
+	url = https://github.com/Yikai-Liao/symusic.git
+[submodule "3rdparty/json"]
+	path = 3rdparty/json
+	url = https://github.com/nlohmann/json.git

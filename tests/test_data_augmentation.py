@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 from symusic import Note, Score, Track
@@ -19,11 +19,11 @@ from .utils_tests import HERE
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from symusic import Tick
+
 
 @pytest.mark.parametrize("data_path", [HERE / "MIDIs_multitrack"])
 def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
-    # We only test data augmentation on MIDIs with one tokenization
-
     midi_aug_path = tmp_path / "Multitrack_MIDIs_aug"
     min_duration = 0.03125
     augment_dataset(
@@ -37,6 +37,7 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
     )
 
     aug_midi_paths = list(midi_aug_path.glob("**/*.mid"))
+    assert any("#" in path.stem for path in aug_midi_paths)
     for aug_midi_path in tqdm(
         aug_midi_paths, desc="CHECKING DATA AUGMENTATION ON MIDIS"
     ):
@@ -53,16 +54,16 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     offsets[pos] = int(offset_str[1:])
 
         # Loads MIDIs to compare
-        midi_aug = Score(aug_midi_path)
-        midi_ogi = Score(data_path / f"{original_stem}.mid")
-        min_duration_ticks = round(min_duration * midi_aug.ticks_per_quarter)
+        midi_aug = Score.read_midi(aug_midi_path)
+        midi_ogi = Score.read_midi(data_path / f"{original_stem}.mid")
+        min_duration_ticks = round(min_duration * midi_aug.tpq)
 
         # Compare them
         for track_ogi, track_aug in zip(midi_ogi.tracks, midi_aug.tracks, strict=False):
             if track_ogi.is_drum:
                 continue
-            track_ogi.notes.sort(key=lambda x: (x.start, x.pitch, x.end, x.velocity))
-            track_aug.notes.sort(key=lambda x: (x.start, x.pitch, x.end, x.velocity))
+            track_ogi.notes.sort(key=lambda x: (x.time, x.pitch, x.end, x.velocity))
+            track_aug.notes.sort(key=lambda x: (x.time, x.pitch, x.end, x.velocity))
             for note_o, note_a in zip(track_ogi.notes, track_aug.notes, strict=False):
                 if note_a.pitch != note_o.pitch + offsets[0]:
                     msg = (
@@ -90,8 +91,8 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     raise ValueError(msg)
             # We need to resort the tracks with the velocity key in third position
             # before checking their values.
-            track_ogi.notes.sort(key=lambda x: (x.start, x.pitch, x.velocity))
-            track_aug.notes.sort(key=lambda x: (x.start, x.pitch, x.velocity))
+            track_ogi.notes.sort(key=lambda x: (x.time, x.pitch, x.velocity))
+            track_aug.notes.sort(key=lambda x: (x.time, x.pitch, x.velocity))
             for note_o, note_a in zip(track_ogi.notes, track_aug.notes, strict=False):
                 if note_a.velocity not in [1, 127, note_o.velocity + offsets[1]]:
                     msg = (
@@ -101,11 +102,11 @@ def test_augment_dataset(tmp_path: Path, data_path: Path) -> None:
                     raise ValueError(msg)
 
 
-def _create_score(*tracks: tuple[int, bool, list[int]]) -> Score:
+def _create_score(*tracks: tuple[int, bool, list[int]]) -> Score[Tick]:
     """Create a score from tuples of program, is_drum and pitches."""
-    score = Score(480)
+    score = Score(tpq=480)
     for program, is_drum, pitches in tracks:
-        track = Track("", program, is_drum)
+        track = Track(program=program, is_drum=is_drum)
         for i, pitch in enumerate(pitches):
             track.notes.append(Note(i * 480, 480, pitch, 80))
         score.tracks.append(track)
@@ -136,7 +137,10 @@ def test_augment_score_duration_in_beats(duration_offset: float, expected: int) 
     ],
 )
 def test_augment_score_optional_offsets(
-    offsets: dict[str, list[int]], expected: list[tuple[int, int, int]]
+    offsets: dict[
+        Literal["pitch_offsets", "velocity_offsets", "duration_offsets"], list[int]
+    ],
+    expected: list[tuple[int, int, int]],
 ) -> None:
     score = _create_score((0, False, [60, 64]))
     augmented = augment_score_multiple_offsets(
@@ -146,7 +150,7 @@ def test_augment_score_optional_offsets(
 
 
 def test_augment_dataset_path_as_string(tmp_path: Path) -> None:
-    _create_score((0, False, [60, 64])).dump_midi(tmp_path / "file.mid")
+    _create_score((0, False, [60, 64])).write_midi(tmp_path / "file.mid")
     augment_dataset(str(tmp_path), pitch_offsets=[2], parallel_workers_size=1)
     assert (tmp_path / "file#p2.mid").is_file()
 

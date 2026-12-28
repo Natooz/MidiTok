@@ -1,0 +1,36 @@
+{
+  "vocab": [
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Track_Start", "Track_End", "Pitch_60",
+      "Pitch_61", "Pitch_62", "Velocity_63", "Velocity_127", "Duration_0.1.2", "Duration_1.0.2",
+      "Duration_1.1.2", "Duration_2.0.2", "TimeShift_0.1.2", "TimeShift_1.0.2", "TimeShift_1.1.2",
+      "TimeShift_2.0.2", "PitchDrum_35", "PitchDrum_36", "PitchDrum_37", "PitchDrum_38",
+      "Program_0", "Program_24", "Program_-1"
+    ]
+  ],
+  "ids": [[4, 23, 6, 9, 12, 18, 18, 15, 8, 10, 11, 5, 4, 24, 15, 7, 10, 11, 5]],
+  "decoded": {
+    "tpq": 2,
+    "tempos": [[0, 500000]],
+    "meters": [[0, 4, 4]],
+    "keys": [],
+    "tracks": [
+      {
+        "name": "Acoustic Grand Piano",
+        "program": 0,
+        "is_drum": false,
+        "notes": [[0, 2, 60, 63], [9, 1, 62, 127]],
+        "controls": [],
+        "bends": []
+      },
+      {
+        "name": "Acoustic Guitar (nylon)",
+        "program": 24,
+        "is_drum": false,
+        "notes": [[1, 1, 61, 127]],
+        "controls": [],
+        "bends": []
+      }
+    ]
+  }
+}

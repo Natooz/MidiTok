@@ -1,0 +1,7 @@
+{
+  "pitch_range": [60, 62],
+  "beat_res": {"0_2": 2},
+  "num_velocities": 2,
+  "use_pitchdrum_tokens": false,
+  "use_time_signatures": false
+}

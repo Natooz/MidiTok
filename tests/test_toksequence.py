@@ -11,7 +11,6 @@ from miditok import TSD, TokenizerConfig, TokSequence
 from .utils_tests import MIDI_PATHS_MULTITRACK
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -54,12 +53,15 @@ def test_tokseq_slice_and_concat() -> None:
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
 @pytest.mark.parametrize("tokenization", [TSD], ids=lambda c: c.__name__)
-def test_split_tokseq_per_bars_beats(file_path: Path, tokenization: Callable) -> None:
+def test_split_tokseq_per_bars_beats(file_path: Path, tokenization: type[TSD]) -> None:
     tokenizer = tokenization(TokenizerConfig(use_programs=True))
     tokseq = tokenizer(file_path)
+    assert isinstance(tokseq, TokSequence)
 
     # Split per bars
     seqs = tokseq.split_per_bars()
+    with pytest.raises(TypeError, match="without tick boundaries"):
+        seqs[0].split_per_beats()
     concat_seq = seqs.pop(0)
     for seq in seqs:
         concat_seq += seq

@@ -1,43 +1,103 @@
-# This workflow will upload a Python Package using Twine when a release is created
-# For more information see: https://help.github.com/en/actions/language-and-framework-guides/using-python-with-github-actions#publishing-to-package-registries
-
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
-name: Publish package on PyPi
+# Run this workflow manually to test the release process without uploading to PyPI.
+name: Publish package on PyPI
 
 on:
+  workflow_dispatch:
   release:
     types: [published]
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    name: Build distribution
+  wheels:
+    name: Wheels (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: manylinux_x86_64 }
+          - { os: ubuntu-latest, platform: musllinux_x86_64 }
+          - { os: ubuntu-24.04-arm, platform: musllinux_aarch64 }
+          - { os: macos-latest, platform: macosx_arm64 }
+          - { os: macos-15-intel, platform: macosx_x86_64 }
+          - { os: windows-latest, platform: win_amd64 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - if: runner.os != 'Linux'
+        uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'macOS'
+        run: brew install doxygen
+      - if: runner.os == 'Windows'
+        run: |
+          choco install doxygen.install -y
+          'C:\Program Files\doxygen\bin' >> $env:GITHUB_PATH
+      - run: python -m pip install cibuildwheel twine
+      - name: Build and test release wheels
+        shell: bash
+        env:
+          CIBW_BUILD: "cp31{1,2,3,4,5}-${{ matrix.platform }}"
+          CIBW_BEFORE_ALL_LINUX: |
+            if [ -f /etc/alpine-release ]; then
+              apk add --no-cache cargo doxygen git
+            else
+              dnf install -y doxygen git &&
+              curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --profile minimal
+            fi
+          CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH" CMAKE_BUILD_PARALLEL_LEVEL=2'
+          CIBW_TEST_EXTRAS: tests
+          CIBW_TEST_SOURCES: tests pyproject.toml
+          CIBW_TEST_COMMAND: python -m pip check && python -m pytest -q tests/test_remi_reference.py tests/native
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          # Dry runs use the pinned sources. Releases must resolve Symusic on PyPI.
+          if [[ "$GITHUB_EVENT_NAME" != release ]]; then
+            export CIBW_BEFORE_TEST='python -m pip install ./3rdparty/symusic ./3rdparty/symusic/packages/symusic-abc'
+          fi
+          # PyTorch wheels are unavailable on musl and recent Intel macOS Pythons.
+          if [[ "${{ matrix.platform }}" == musllinux_* || "${{ matrix.platform }}" == macosx_x86_64 ]]; then
+            export CIBW_TEST_EXTRAS=abc,hub
+            export CIBW_TEST_REQUIRES='pytest>=8.4'
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            # Avoid pulling CUDA libraries into every manylinux test environment.
+            export CIBW_BEFORE_TEST="${CIBW_BEFORE_TEST:+$CIBW_BEFORE_TEST && }python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu torch"
+          fi
+          python -m cibuildwheel --output-dir dist
+          python -m twine check --strict dist/*.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.platform }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Set up Python
-        uses: actions/setup-python@v7
         with:
-          python-version: "3.x"
-      - name: Install pypa/build
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install hatch --user
-      - name: Build a binary wheel and a source tarball
-        run: hatch build
-      - name: Store the distribution packages
-        uses: actions/upload-artifact@v7
+          submodules: recursive
+      - uses: actions/setup-python@v7
         with:
-          name: python-package-distributions
-          path: dist/
+          python-version: "3.15"
+      - run: python -m pip install build twine
+      - run: python -m build --sdist
+      - run: python -m twine check --strict dist/*.tar.gz
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist/*.tar.gz
 
   pypi-publish:
+    if: github.event_name == 'release' && github.event.action == 'published'
     name: Upload release to PyPI
-    needs:
-      - build
+    needs: [wheels, sdist]
     runs-on: ubuntu-latest
     environment:
       name: PyPI
@@ -45,11 +105,11 @@ jobs:
     permissions:
       id-token: write  # IMPORTANT: this permission is mandatory for trusted publishing
     steps:
-      # retrieve your distributions here
+      # Collect the wheels from all platforms and the sdist for a single upload.
       - name: Download all the dists
         uses: actions/download-artifact@v8
         with:
-          name: python-package-distributions
+          merge-multiple: true
           path: dist/
 
       - name: Publish package distributions to PyPI

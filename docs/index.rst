@@ -1,8 +1,3 @@
-.. MidiTok documentation master file, created by
-   sphinx-quickstart on Sat Feb  4 20:52:11 2023.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
-
 Welcome to MidiTok's documentation!
 =========================================
 
@@ -10,18 +5,28 @@ Welcome to MidiTok's documentation!
   :width: 600
   :alt:
 
-**MidiTok** is a Python package for MIDI file tokenization, introduced at the ISMIR 2021 LBDs `(paper) <https://archives.ismir.net/ismir2021/latebreaking/000005.pdf>`_.
-It tokenize symbolic music files (MIDI, abc), i.e. convert them into sequences of tokens ready to be fed to models such as Transformer, for any generation, transcription or MIR task.
-MidiTok features most known MIDI :ref:`tokenizations`, and is built around the idea that they all share common methods. Tokenizers can be trained with BPE, Unigram or WordPiece (:ref:`Training a tokenizer`) and be push to and pulled from the Hugging Face hub!
+MidiTok converts symbolic music into token sequences for machine learning.
+Its ten :ref:`tokenizations` share a C++20 core and Python bindings.
+Start with :doc:`examples` for Python, :doc:`cpp` for standalone C++,
+or :doc:`migration` for an existing MidiTok 3 project.
 
-Installation
-==================
+Install the Python alpha
+------------------------
 
-..  code-block:: bash
+Use Python 3.11 or newer in a fresh environment. To build the wheel from
+the MidiTok 4 checkout, install a C++20 compiler, CMake, Doxygen and
+stable Rust with Cargo. Run these commands from the repository root
+to use the pinned Symusic 0.7 revision for both libraries.
 
-    pip install miditok
+.. code-block:: bash
 
-MidiTok uses `symusic <https://github.com/Yikai-Liao/symusic>`_ to read and write MIDI files, and tokenizer training is backed by the `Hugging Face 🤗tokenizers <https://github.com/huggingface/tokenizers>`_ for super fast encoding.
+    git submodule update --init --recursive
+    python -m pip install ./3rdparty/symusic .
+
+The wheel includes BPE, Unigram and WordPiece training. Use
+``".[pytorch,hub]"`` in place of ``.`` to include the Python integrations.
+For ABC files, also install the matching converter package with
+``python -m pip install ./3rdparty/symusic/packages/symusic-abc``.
 
 Citation
 ==================
@@ -55,6 +60,9 @@ Contents
    :maxdepth: 2
    :caption: MidiTok
 
+   examples
+   cpp
+   migration
    tokenizing_music_with_miditok
    configuration
    tokenizations
@@ -69,7 +77,6 @@ Contents
    :maxdepth: 2
    :caption: Others
 
-   examples
    citations
 
 .. toctree::

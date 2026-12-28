@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from random import seed
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from symusic import Note, Score, Track
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 TOKENIZATIONS = ["REMI", "TSD", "MMM"]
-TOKENIZER_PARAMS = {
+TOKENIZER_PARAMS: dict[str, Any] = {
     "pitch_range": (21, 109),
     "beat_res": {(0, 4): 8, (4, 12): 4},
     "num_velocities": 32,
@@ -79,7 +79,7 @@ def test_attribute_controls_computation(
     tokenizer: miditok.MusicTokenizer = getattr(miditok, tokenization)(
         tokenizer_config=miditok.TokenizerConfig(**tokenizer_params)
     )
-    score = Score(file_path)
+    score = Score.read_midi(file_path)
     score = tokenizer.preprocess_score(score)
 
     # Set attribute controls indexes
@@ -124,9 +124,11 @@ def test_track_onset_polyphony(
     ]
 
 
-@pytest.mark.parametrize("bars_idx", [[0, 1, 2, 3, 4], [1], [2], [4], [0, 4], [1, 2]])
+@pytest.mark.parametrize(
+    "bars_idx", [[0, 1, 2, 3, 4], [1], [2], [4], [0, 4], [1, 2], [1, 6], True]
+)
 def test_bar_attribute_controls_only_use_the_selected_bars(
-    bars_idx: Sequence[int],
+    bars_idx: Sequence[int] | Literal[True],
 ) -> None:
     pitches_per_bar = [[60, 62, 64, 65], [67], [], [69, 71], [60, 61, 62]]
     ticks_bars = [bar_idx * 32 for bar_idx in range(len(pitches_per_bar))]
@@ -136,7 +138,12 @@ def test_bar_attribute_controls_only_use_the_selected_bars(
             track.notes.append(Note(bar_tick + i * 2, 2, pitch, 90))
 
     # Empty bars have no control
-    bars = [(idx, pitches_per_bar[idx]) for idx in bars_idx if pitches_per_bar[idx]]
+    selected = range(len(ticks_bars)) if bars_idx is True else bars_idx
+    bars = [
+        (idx, pitches_per_bar[idx])
+        for idx in selected
+        if idx < len(pitches_per_bar) and pitches_per_bar[idx]
+    ]
 
     controls = BarNoteDensity(18).compute(track, 8, ticks_bars, [], bars_idx)
     assert [(control.time, control.value) for control in controls] == [
@@ -180,7 +187,7 @@ def test_tokenizer_training_and_encoding_decoding(
         tokenizer_config=miditok.TokenizerConfig(**TOKENIZER_PARAMS)
     )
 
-    training_kwargs = {}
+    training_kwargs: dict[str, Any] = {}
     if model == "WordPiece":
         training_kwargs["max_input_chars_per_word"] = (
             WORDPIECE_MAX_INPUT_CHARS_PER_WORD_BAR

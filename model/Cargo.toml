@@ -1,0 +1,16 @@
+[package]
+name = "miditok-model"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+tokenizers = { version = "1.0.1", default-features = false, features = ["bpe", "unigram", "wordpiece", "convert"] }
+tk-train = { version = "0.1.1", default-features = false, features = ["bpe", "unigram", "wordpiece"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+ahash = "0.8"
+compact_str = "0.9"
+serde = { version = "1", features = ["derive"] }

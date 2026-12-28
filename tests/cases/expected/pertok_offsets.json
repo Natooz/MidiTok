@@ -1,0 +1,33 @@
+{
+  "vocab": [
+    [
+      "PAD_None", "BOS_None", "EOS_None", "MASK_None", "Bar_None", "Pitch_60", "Pitch_61",
+      "Pitch_62", "Velocity_63", "Velocity_127", "Duration_0.60.120", "Duration_1.0.120",
+      "Duration_1.60.120", "TimeShift_0.60.120", "TimeShift_1.0.120", "TimeShift_1.60.120",
+      "MicroTiming_-15", "MicroTiming_-14", "MicroTiming_-13", "MicroTiming_-12",
+      "MicroTiming_-11", "MicroTiming_-10", "MicroTiming_-9", "MicroTiming_-8", "MicroTiming_-7",
+      "MicroTiming_-6", "MicroTiming_-5", "MicroTiming_-4", "MicroTiming_-3", "MicroTiming_-2",
+      "MicroTiming_-1", "MicroTiming_0", "MicroTiming_1", "MicroTiming_2", "MicroTiming_3",
+      "MicroTiming_4", "MicroTiming_5", "MicroTiming_6", "MicroTiming_7", "MicroTiming_8",
+      "MicroTiming_9", "MicroTiming_10", "MicroTiming_11", "MicroTiming_12", "MicroTiming_13",
+      "MicroTiming_14", "MicroTiming_15"
+    ]
+  ],
+  "ids": [[13, 5, 35, 8, 10, 4, 6, 24, 9, 10]],
+  "decoded": {
+    "tpq": 120,
+    "tempos": [[0, 500000]],
+    "meters": [[0, 4, 4]],
+    "keys": [],
+    "tracks": [
+      {
+        "name": "Acoustic Grand Piano",
+        "program": 0,
+        "is_drum": false,
+        "notes": [[64, 60, 60, 63], [473, 60, 61, 127]],
+        "controls": [],
+        "bends": []
+      }
+    ]
+  }
+}
