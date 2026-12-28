@@ -9,7 +9,12 @@ import pytest
 from symusic import Note, Score, Track
 
 import miditok
-from miditok.attribute_controls import TrackOnsetPolyphony, create_random_ac_indexes
+from miditok.attribute_controls import (
+    BarNoteDensity,
+    BarPitchClass,
+    TrackOnsetPolyphony,
+    create_random_ac_indexes,
+)
 
 from .utils_tests import (
     BARS_RANDOM_RATIO_RANGE,
@@ -116,6 +121,31 @@ def test_track_onset_polyphony(
     assert [str(control) for control in controls] == [
         f"ACTrackOnsetPolyphonyMin_{expected_min}",
         f"ACTrackOnsetPolyphonyMax_{expected_max}",
+    ]
+
+
+@pytest.mark.parametrize("bars_idx", [[0, 1, 2, 3, 4], [1], [2], [4], [0, 4], [1, 2]])
+def test_bar_attribute_controls_only_use_the_selected_bars(
+    bars_idx: Sequence[int],
+) -> None:
+    pitches_per_bar = [[60, 62, 64, 65], [67], [], [69, 71], [60, 61, 62]]
+    ticks_bars = [bar_idx * 32 for bar_idx in range(len(pitches_per_bar))]
+    track = Track()
+    for bar_tick, pitches in zip(ticks_bars, pitches_per_bar, strict=True):
+        for i, pitch in enumerate(pitches):
+            track.notes.append(Note(bar_tick + i * 2, 2, pitch, 90))
+
+    # Empty bars have no control
+    bars = [(idx, pitches_per_bar[idx]) for idx in bars_idx if pitches_per_bar[idx]]
+
+    controls = BarNoteDensity(18).compute(track, 8, ticks_bars, [], bars_idx)
+    assert [(control.time, control.value) for control in controls] == [
+        (ticks_bars[idx], len(pitches)) for idx, pitches in bars
+    ]
+
+    controls = BarPitchClass().compute(track, 8, ticks_bars, [], bars_idx)
+    assert [(control.time, control.value) for control in controls] == [
+        (ticks_bars[idx], pitch % 12) for idx, pitches in bars for pitch in pitches
     ]
 
 
