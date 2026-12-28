@@ -180,7 +180,8 @@ Events MusicTokenizer::attribute_events(const Score& score, std::size_t track,
             compute(0);
         else
             for (int bar : requested)
-                compute(bar);
+                if (bar >= 0 && std::size_t(bar) < bars.size())
+                    compute(bar);
     }
     return events;
 }

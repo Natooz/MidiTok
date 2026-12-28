@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 from symusic import Note, Score, Track
@@ -137,7 +137,10 @@ def test_augment_score_duration_in_beats(duration_offset: float, expected: int) 
     ],
 )
 def test_augment_score_optional_offsets(
-    offsets: dict[str, list[int]], expected: list[tuple[int, int, int]]
+    offsets: dict[
+        Literal["pitch_offsets", "velocity_offsets", "duration_offsets"], list[int]
+    ],
+    expected: list[tuple[int, int, int]],
 ) -> None:
     score = _create_score((0, False, [60, 64]))
     augmented = augment_score_multiple_offsets(

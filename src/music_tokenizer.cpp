@@ -231,6 +231,12 @@ Event MusicTokenizer::to_event(TokenEvent e) const {
     case Kind::Tempo:
         event.value = tempos[token.value];
         break;
+    case Kind::BarAttribute:
+    case Kind::TrackAttribute:
+        // Keep capped densities ("18+"), repetition bins and custom labels as strings.
+        if (std::get<std::string>(event.value) == std::to_string(token.value))
+            event.value = token.value;
+        break;
     case Kind::Duration:
     case Kind::TimeShift:
     case Kind::Rest:

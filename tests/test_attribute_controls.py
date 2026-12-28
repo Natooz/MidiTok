@@ -124,9 +124,11 @@ def test_track_onset_polyphony(
     ]
 
 
-@pytest.mark.parametrize("bars_idx", [[0, 1, 2, 3, 4], [1], [2], [4], [0, 4], [1, 2]])
+@pytest.mark.parametrize(
+    "bars_idx", [[0, 1, 2, 3, 4], [1], [2], [4], [0, 4], [1, 2], [1, 6], True]
+)
 def test_bar_attribute_controls_only_use_the_selected_bars(
-    bars_idx: Sequence[int],
+    bars_idx: Sequence[int] | Literal[True],
 ) -> None:
     pitches_per_bar = [[60, 62, 64, 65], [67], [], [69, 71], [60, 61, 62]]
     ticks_bars = [bar_idx * 32 for bar_idx in range(len(pitches_per_bar))]
@@ -136,7 +138,12 @@ def test_bar_attribute_controls_only_use_the_selected_bars(
             track.notes.append(Note(bar_tick + i * 2, 2, pitch, 90))
 
     # Empty bars have no control
-    bars = [(idx, pitches_per_bar[idx]) for idx in bars_idx if pitches_per_bar[idx]]
+    selected = range(len(ticks_bars)) if bars_idx is True else bars_idx
+    bars = [
+        (idx, pitches_per_bar[idx])
+        for idx in selected
+        if idx < len(pitches_per_bar) and pitches_per_bar[idx]
+    ]
 
     controls = BarNoteDensity(18).compute(track, 8, ticks_bars, [], bars_idx)
     assert [(control.time, control.value) for control in controls] == [

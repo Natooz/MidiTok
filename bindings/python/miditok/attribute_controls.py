@@ -8,6 +8,7 @@ from random import sample, uniform
 from typing import TYPE_CHECKING
 
 from . import _core
+from .classes import TokenizerConfig
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -116,6 +117,8 @@ class _NativeControl(AttributeControl):
     ) -> list[Event]:
         """Evaluate the same C++ control used by the encoding pipeline."""
         del ticks_beats
+        if bars_idx is True and isinstance(self, BarAttributeControl):
+            bars_idx = range(len(ticks_bars))
         return self.tokenizer._compute_control(
             self.index, track, time_division, ticks_bars, bars_idx
         )
@@ -123,6 +126,39 @@ class _NativeControl(AttributeControl):
 
 class _NativeBarControl(_NativeControl, BarAttributeControl):
     """A native control evaluated for a subset of bars."""
+
+
+class TrackOnsetPolyphony(_NativeControl):
+    """Report the minimum and maximum notes per onset, clipped to the given range."""
+
+    def __init__(self, polyphony_min: int, polyphony_max: int) -> None:
+        self.min_polyphony = polyphony_min
+        self.max_polyphony = polyphony_max
+        config = TokenizerConfig(
+            ac_polyphony_track=True,
+            ac_polyphony_min=polyphony_min,
+            ac_polyphony_max=polyphony_max,
+        )
+        super().__init__(_core.MusicTokenizer(config), 0, "TrackOnsetPolyphony")
+
+
+class BarNoteDensity(_NativeBarControl):
+    """Count note onsets per selected bar, grouping counts at or above density_max."""
+
+    def __init__(self, density_max: int) -> None:
+        self.density_max = density_max
+        config = TokenizerConfig(
+            ac_note_density_bar=True, ac_note_density_bar_max=density_max
+        )
+        super().__init__(_core.MusicTokenizer(config), 0, "BarNoteDensity")
+
+
+class BarPitchClass(_NativeBarControl):
+    """List the distinct pitch classes present in each selected bar."""
+
+    def __init__(self) -> None:
+        config = TokenizerConfig(ac_pitch_class_bar=True)
+        super().__init__(_core.MusicTokenizer(config), 0, "BarPitchClass")
 
 
 def _controls(
