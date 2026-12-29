@@ -198,3 +198,23 @@ def test_tokenizer_training_and_encoding_decoding(
         iterator=training_iterator,
         **training_kwargs,
     )
+
+
+@pytest.mark.parametrize(
+    "attribute_control",
+    ["ac_note_duration_bar", "ac_note_duration_track"],
+)
+def test_note_duration_thirty_second(attribute_control: str) -> None:
+    """A thirty-second note must be reported by the note duration controls."""
+    tokenizer = miditok.REMI(miditok.TokenizerConfig(**{attribute_control: True}))
+    track = Track()
+    track.notes.append(Note(time=0, duration=60, pitch=60, velocity=90))
+    score = Score(480)
+    score.tracks.append(track)
+
+    indexes = create_random_ac_indexes(score, tokenizer.attribute_controls, 1.0, 1.0)
+    tokens = tokenizer.encode(score, attribute_controls_indexes=indexes)[0].tokens
+
+    present = [t for t in tokens if t.startswith("AC") and t.endswith("_1")]
+    assert len(present) == 1
+    assert "ThirtySecond" in present[0]
