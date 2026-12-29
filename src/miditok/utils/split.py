@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 from copy import deepcopy
 from functools import partial
+from hashlib import sha256
 from os import cpu_count
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,14 +22,12 @@ from miditok.constants import (
     MAX_THREADS_PROCESSED_IN_PARALLEL,
     MIDI_FILES_EXTENSIONS,
     SCORE_LOADING_EXCEPTION,
-    SUPPORTED_MUSIC_FILE_EXTENSIONS,
     TIME_SIGNATURE,
 )
 
 from .utils import (
     get_bars_ticks,
     get_beats_ticks,
-    get_deepest_common_subdir,
     get_num_notes_per_bar,
 )
 
@@ -59,10 +59,12 @@ def split_files_for_training(
     The files are only split at bars, in order have chunks starting at relevant times.
 
     File splitting can be performed on a dataset once. This method will save a hidden
-    file, with a name corresponding to the hash of the list of file paths, in the
-    ``save_dir`` directory. When called, it will first check that this file does not
-    already exist, and if it is the case will return the paths to all the files within
-    ``save_dir``.
+    file, with a name corresponding to a digest of the list of file paths, in the
+    ``save_dir`` directory. It records the splitting parameters and the files written.
+    When called again with the same paths and parameters, and all these files still
+    exist, their paths are returned without splitting. Changes made to the source
+    files, to the tokenizer configuration or to the body or bound arguments of
+    ``preprocessing_method`` are not detected: use another ``save_dir`` in that case.
 
     **If your tokenizer does not tokenize all tracks in one sequence of tokens**
     (``tokenizer.one_token_stream``), the music tracks will be split independently.
@@ -95,24 +97,40 @@ def split_files_for_training(
     :return: the paths to the files splits.
     """
     # Safety checks
-    split_hidden_file_path = save_dir / f".{hash(tuple(files_paths))}"
+    # hash() of strings changes from one process to the next, so use a stable digest
+    paths_key = "\n".join(str(Path(path).resolve()) for path in files_paths)
+    digest = sha256(paths_key.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    split_hidden_file_path = save_dir / f".{digest}"
+    split_params = [
+        type(tokenizer).__name__,
+        bool(tokenizer.one_token_stream),
+        float(max_seq_len),
+        float(average_num_tokens_per_note or 0),
+        float(num_overlap_bars),
+        None if min_seq_len is None else float(min_seq_len),
+        None
+        if preprocessing_method is None
+        else getattr(
+            preprocessing_method, "__qualname__", type(preprocessing_method).__name__
+        ),
+    ]
+    previous_files_paths = _read_split_marker(split_hidden_file_path, split_params)
+    if previous_files_paths is not None:
+        return previous_files_paths
     if split_hidden_file_path.is_file():
-        return [
-            path
-            for path in save_dir.glob("**/*")
-            if path.suffix in SUPPORTED_MUSIC_FILE_EXTENSIONS
-        ]
+        _remove_stale_split_files(split_hidden_file_path, save_dir)
     if not average_num_tokens_per_note:
         average_num_tokens_per_note = get_average_num_tokens_per_note(
             tokenizer, files_paths[:MAX_NUM_FILES_NUM_TOKENS_PER_NOTE]
         )
 
-    # Determine the deepest common subdirectory to replicate file tree
-    root_dir = get_deepest_common_subdir(files_paths)
-
     if len(files_paths) == 0:
         msg = "No music file provided to split for training."
         raise ValueError(msg)
+
+    # Determine the deepest common subdirectory using normalised absolute paths
+    # (abspath collapses `..` without following symlinks).
+    root_dir = Path(os.path.commonpath([Path(os.path.abspath(p)).parent for p in files_paths]))
 
     parallel_workers_size = min(parallel_workers_size, len(files_paths))
     if parallel_workers_size < 2:
@@ -161,15 +179,45 @@ def split_files_for_training(
             smoothing=0,
         )
 
-    # Save file in save_dir to indicate file split has been performed
-    with split_hidden_file_path.open("w") as f:
-        f.write(f"{len(files_paths)} files after file splits")
-
     new_files_paths: list[Path] = []
     for result in new_files_paths_results:
         new_files_paths.extend(result)
 
+    # Save file in save_dir to indicate file split has been performed
+    marker = {
+        "params": split_params,
+        "files": [path.relative_to(save_dir).as_posix() for path in new_files_paths],
+    }
+    split_hidden_file_path.parent.mkdir(parents=True, exist_ok=True)
+    with split_hidden_file_path.open("w", encoding="utf-8") as f:
+        json.dump(marker, f)
+
     return new_files_paths
+
+
+def _remove_stale_split_files(marker_path: Path, save_dir: Path) -> None:
+    """Delete previously written split chunks listed in an outdated marker."""
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        save_root = save_dir.resolve()
+        for rel_path in marker["files"]:
+            old_path = (save_dir / rel_path).resolve()
+            if old_path.is_relative_to(save_root) and old_path.is_file():
+                old_path.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+
+
+def _read_split_marker(marker_path: Path, split_params: list) -> list[Path] | None:
+    """Return the files of an earlier identical split, or ``None`` to split again."""
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        if marker["params"] != split_params:
+            return None
+        files_paths = [marker_path.parent / path for path in marker["files"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return files_paths if all(path.is_file() for path in files_paths) else None
 
 
 def _split_files_for_training_per_file(
@@ -228,9 +276,13 @@ def _split_files_for_training_per_file(
                 file_name = f"{file_path.stem}_t{ti}_{_i}"
             else:
                 file_name = f"{file_path.stem}_{_i}"
-            saving_path = save_dir / file_path.relative_to(root_dir).with_stem(
-                file_name
-            )
+            try:
+                # keeps the layout of the paths as given, also with symlinked files
+                relative_dir = Path(os.path.abspath(file_path)).parent.relative_to(root_dir)
+            except ValueError:
+                # root_dir may still differ across drives/symlinks: resolve both
+                relative_dir = file_path.resolve().parent.relative_to(root_dir.resolve())
+            saving_path = save_dir / relative_dir / file_path.with_stem(file_name).name
             saving_path.parent.mkdir(parents=True, exist_ok=True)
             if file_path.suffix in MIDI_FILES_EXTENSIONS:
                 chunk_to_save.dump_midi(saving_path)
