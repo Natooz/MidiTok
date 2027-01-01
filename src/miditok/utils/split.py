@@ -527,37 +527,24 @@ def split_score_per_beats(
 
     :param score: ``symusic.Score`` object to split.
     :param max_num_beats: maximum number of beats per segment.
-    :param min_num_beats: minimum number of beats per segment. This only applied to the
-        last segment of the input score. (default: ``1``)
+    :param min_num_beats: minimum number of beats per segment. This only applies to the
+        last segment of the input score, which is dropped if it is shorter.
+        (default: ``1``)
     :return: a list of ``symusic.Score`` chunks.
     """
     if min_num_beats < 1:
         raise ValueError(_ := f"`min_num_beats` must be > 0 (got {min_num_beats}).")
 
-    ticks_split = []
     beats_ticks = get_beats_ticks(score, only_notes_onsets=True)
-    current_beat = 0
-    while current_beat < len(beats_ticks):
-        # Determine the number of beats for this section
-        num_beats = min(len(beats_ticks) - current_beat, max_num_beats)
-        if num_beats < min_num_beats:
-            break
+    chunks_starts = beats_ticks[::max_num_beats]
+    score_chunks = split_score_per_ticks(score, [*chunks_starts[1:], score.end() + 1])
 
-        # Extract the section
-        if (
-            num_beats != max_num_beats
-            or current_beat == len(beats_ticks) - max_num_beats
-        ):
-            # Will be the last iteration
-            tick_end = score.end() + 1
-        else:
-            tick_end = beats_ticks[current_beat + num_beats]
-        if tick_end > score.end():
-            break
-        ticks_split.append(tick_end)
-        current_beat += num_beats
+    # Only the last chunk can be shorter than max_num_beats
+    num_beats_last_chunk = len(beats_ticks) - (len(chunks_starts) - 1) * max_num_beats
+    if num_beats_last_chunk < min_num_beats:
+        del score_chunks[-1]
 
-    return split_score_per_ticks(score, ticks_split)
+    return score_chunks
 
 
 def split_score_per_tracks(score: Score) -> list[Score]:

@@ -17,6 +17,7 @@ from symusic import (
     Tempo,
     TextMeta,
     TimeSignature,
+    Track,
 )
 from symusic.core import NoteTickList
 
@@ -470,6 +471,38 @@ def test_split_concat_score(file_path: Path, max_num_beats: int) -> None:
     # in score_concat (same consecutive ones for each chunk).
     assert score.tracks == score_concat.tracks
     assert score.markers == score_concat.markers
+
+
+@pytest.mark.parametrize("max_num_beats", [10, 16])
+def test_split_score_per_beats_single_chunk(max_num_beats: int) -> None:
+    score = _create_score_one_note_per_beat(10)
+
+    score_splits = miditok.utils.split_score_per_beats(score, max_num_beats)
+
+    assert len(score_splits) == 1
+    assert score_splits[0].tracks == score.tracks
+
+
+@pytest.mark.parametrize(
+    ("min_num_beats", "expected_num_notes"),
+    [(1, [4, 4, 2]), (2, [4, 4, 2]), (3, [4, 4])],
+)
+def test_split_score_per_beats_min_num_beats(
+    min_num_beats: int, expected_num_notes: list[int]
+) -> None:
+    score = _create_score_one_note_per_beat(10)
+
+    score_splits = miditok.utils.split_score_per_beats(score, 4, min_num_beats)
+
+    assert [split.note_num() for split in score_splits] == expected_num_notes
+
+
+def _create_score_one_note_per_beat(num_beats: int) -> Score:
+    score = Score(480)
+    score.tracks.append(Track())
+    for beat in range(num_beats):
+        score.tracks[0].notes.append(Note(beat * 480, 240, 60, 90))
+    return score
 
 
 @pytest.mark.parametrize("file_path", MIDI_PATHS_MULTITRACK, ids=lambda p: p.name)
