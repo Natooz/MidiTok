@@ -492,6 +492,29 @@ def test_split_score_per_tracks(file_path: Path) -> None:
     assert score == score_merged
 
 
+@pytest.mark.parametrize(
+    ("seq_len", "min_seq_len", "max_seq_len", "expected_lengths"),
+    [
+        (10, 2, 4, [4, 4, 2]),
+        (10, 3, 4, [4, 4]),
+        (8, 4, 4, [4, 4]),
+        (3, 3, 4, [3]),
+        (2, 3, 4, []),
+    ],
+)
+def test_split_seq_in_subsequences(
+    seq_len: int, min_seq_len: int, max_seq_len: int, expected_lengths: list[int]
+) -> None:
+    seq = list(range(seq_len))
+
+    subseqs = miditok.utils.split_seq_in_subsequences(seq, min_seq_len, max_seq_len)
+
+    assert [len(subseq) for subseq in subseqs] == expected_lengths
+    assert [token for subseq in subseqs for token in subseq] == seq[
+        : sum(expected_lengths)
+    ]
+
+
 def test_filter_dataset() -> None:
     files_paths = MIDI_PATHS_MULTITRACK + MIDI_PATHS_CORRUPTED
     assert miditok.utils.filter_dataset(files_paths) == MIDI_PATHS_MULTITRACK

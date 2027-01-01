@@ -411,7 +411,7 @@ def split_seq_in_subsequences(
     sub_seq = []
     i = 0
     while i < len(seq):
-        if i >= len(seq) - min_seq_len:
+        if i > len(seq) - min_seq_len:
             break  # last sample is too short
         sub_seq.append(seq[i : i + max_seq_len])
         i += len(sub_seq[-1])  # could be replaced with max_seq_len
